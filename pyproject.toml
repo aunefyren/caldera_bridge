@@ -1,0 +1,36 @@
+# Settings adapted from aunefyren/bluesound_alt (GPL-3.0, same author).
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+norecursedirs = ["dev"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "ASYNC", "D"]
+ignore = [
+    "D202",  # no blank lines after docstring, conflicts with formatting
+    "D203",
+    "D213",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D101", "D102", "D103", "D107", "ASYNC109"]
+"dev/*" = ["D", "ASYNC230", "SIM105"]
+# The protocol library keeps its docstrings on modules, classes and the public
+# API it offers the integration; the many small protocol handlers go without.
+# Its few timeouts are deliberate parameters of one-shot helpers.
+"custom_components/caldera_bridge/snapjack/*" = ["D102", "D105", "D107", "ASYNC109"]
+
+[tool.ruff.lint.isort]
+# Home Assistant's import style.
+force-sort-within-sections = true
+combine-as-imports = true
+split-on-trailing-comma = false
+known-first-party = ["custom_components"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"

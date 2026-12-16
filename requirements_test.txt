@@ -1,0 +1,4 @@
+# pytest-homeassistant-custom-component pulls in Home Assistant itself and the
+# pytest plugins it needs. The integration has no requirements of its own.
+pytest-homeassistant-custom-component
+ruff

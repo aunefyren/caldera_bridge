@@ -1,0 +1,29 @@
+services:
+  # A development Home Assistant. Caldera discovery uses multicast and GDM, and
+  # Plexamp and the Caldera node connect in to the rooms, so it needs host
+  # networking on a Linux machine on the same LAN as the Caldera node. On Docker
+  # Desktop (Windows, macOS) and WSL, host networking does not reach the LAN.
+  # Production Home Assistant uses 8123; this one listens on 8124 (set
+  # `http: server_port: 8124` in dev/config/configuration.yaml).
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: ha-caldera-dev
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./config:/config
+      - ../custom_components/caldera_bridge:/config/custom_components/caldera_bridge
+    environment:
+      - TZ=Europe/Oslo
+
+  # Only started on demand: docker compose -f dev/docker-compose.yml run --rm tests
+  tests:
+    profiles: ["tests"]
+    build:
+      context: ..
+      dockerfile: dev/Dockerfile.test
+    volumes:
+      - ..:/work
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+    command: pytest -p no:cacheprovider

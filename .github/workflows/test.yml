@@ -1,0 +1,45 @@
+name: Lint and test
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Nightly, so a Home Assistant release that breaks the integration shows
+    # up before users report it.
+    - cron: "0 0 * * *"
+
+jobs:
+  lint:
+    name: Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: python -m pip install ruff
+      - run: ruff check .
+
+  test:
+    name: Pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - run: python -m pip install -r requirements_test.txt
+      - run: pytest --timeout=60 --cov=custom_components.caldera_bridge --cov-report=term-missing
+
+  probe:
+    name: Probe script
+    # dev/fake_node.py runs on whatever Python the user has; standard library only.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python dev/fake_node.py --help > /dev/null

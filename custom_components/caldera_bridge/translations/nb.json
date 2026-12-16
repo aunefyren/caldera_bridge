@@ -1,0 +1,54 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Finn en Caldera-node",
+        "description": "Fant ingen Caldera Music-node på nettverket. Sjekk at en kjører, og at Home Assistant bruker vertsnettverket (i Docker: `network_mode: host`), og send inn for å lytte igjen."
+      },
+      "players": {
+        "title": "Velg høyttalerne",
+        "description": "Hver høyttaler du velger, og ankeret, vises i Plexamp som en spiller. Cast til ankeret: det spiller gjennom Caldera-noden og leder gruppene. Huker du av en høyttaler i gruppen, grupperes den med ankeret i Home Assistant, og hver glidebryter styrer volumet til den høyttaleren.",
+        "data": {
+          "node_uuid": "Caldera-node",
+          "anchor": "Ankerhøyttaler",
+          "rooms": "Høyttalere som skal vises i Plexamp"
+        },
+        "data_description": {
+          "node_uuid": "Caldera Music-noden som Plexamp spiller til.",
+          "anchor": "Høyttaleren som spiller lyden fra Caldera-noden, for eksempel forsterkeren den er koblet til. Den må støtte gruppering. I Plexamp er det spilleren du caster til.",
+          "rooms": "Høyttalere som kan grupperes med ankeret."
+        }
+      }
+    },
+    "error": {
+      "no_nodes_found": "Fant ingen Caldera-node.",
+      "anchor_not_groupable": "Denne høyttaleren støtter ikke gruppering.",
+      "anchor_in_rooms": "Ankerhøyttaleren kan ikke også vises som et rom.",
+      "no_rooms": "Velg minst én høyttaler."
+    },
+    "abort": {
+      "already_configured": "Denne Caldera-noden er allerede satt opp.",
+      "single_instance_allowed": "Caldera Bridge er allerede satt opp."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Høyttalere",
+        "data": {
+          "anchor": "Ankerhøyttaler",
+          "rooms": "Høyttalere som skal vises i Plexamp"
+        },
+        "data_description": {
+          "anchor": "Høyttaleren som spiller lyden fra Caldera-noden, og spilleren du caster til i Plexamp. Den må støtte gruppering.",
+          "rooms": "Høyttalere som kan grupperes med ankeret. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her."
+        }
+      }
+    },
+    "error": {
+      "anchor_not_groupable": "Denne høyttaleren støtter ikke gruppering.",
+      "anchor_in_rooms": "Ankerhøyttaleren kan ikke også vises som et rom.",
+      "no_rooms": "Velg minst én høyttaler."
+    }
+  }
+}

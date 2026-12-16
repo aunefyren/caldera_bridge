@@ -1,0 +1,23 @@
+# raw captures, logs and node state: may contain Plex tokens
+captures/
+logs/
+*.pcap
+*.pcapng
+*.jsonl
+state/
+*.state.json
+# Caldera config files
+State.json
+Preferences.xml
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+
+# Development Home Assistant
+dev/config/

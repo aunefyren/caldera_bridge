@@ -1,0 +1,54 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Find a Caldera node",
+        "description": "No Caldera Music node was heard on the network. Check that one is running and that Home Assistant uses host networking (in Docker: `network_mode: host`), then submit to listen again."
+      },
+      "players": {
+        "title": "Choose the speakers",
+        "description": "Every speaker you choose, and the anchor, shows up in Plexamp as a player. Cast to the anchor: it plays through the Caldera node and leads the groups. Ticking a speaker in its group groups it with the anchor in Home Assistant, and each slider sets that speaker's volume.",
+        "data": {
+          "node_uuid": "Caldera node",
+          "anchor": "Anchor speaker",
+          "rooms": "Speakers to offer in Plexamp"
+        },
+        "data_description": {
+          "node_uuid": "The Caldera Music node that Plexamp plays to.",
+          "anchor": "The speaker that plays the Caldera node's audio, such as the amplifier it is connected to. It must support grouping. In Plexamp it is the player to cast to.",
+          "rooms": "Speakers that can be grouped with the anchor."
+        }
+      }
+    },
+    "error": {
+      "no_nodes_found": "No Caldera node was heard.",
+      "anchor_not_groupable": "This speaker does not support grouping.",
+      "anchor_in_rooms": "The anchor speaker cannot also be offered as a room.",
+      "no_rooms": "Choose at least one speaker."
+    },
+    "abort": {
+      "already_configured": "This Caldera node is already set up.",
+      "single_instance_allowed": "Caldera Bridge is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Speakers",
+        "data": {
+          "anchor": "Anchor speaker",
+          "rooms": "Speakers to offer in Plexamp"
+        },
+        "data_description": {
+          "anchor": "The speaker that plays the Caldera node's audio, and the player to cast to in Plexamp. It must support grouping.",
+          "rooms": "Speakers that can be grouped with the anchor. Plexamp may need a restart before it can group a speaker added here."
+        }
+      }
+    },
+    "error": {
+      "anchor_not_groupable": "This speaker does not support grouping.",
+      "anchor_in_rooms": "The anchor speaker cannot also be offered as a room.",
+      "no_rooms": "Choose at least one speaker."
+    }
+  }
+}

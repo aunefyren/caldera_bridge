@@ -1,0 +1,333 @@
+# Caldera grouping feasibility: findings
+
+Status: **all phases done. Verdict: GO for the bridge, with conditions** (see the end of this file).
+
+| | Experiment | Result |
+|---|---|---|
+| A | Real node connects to Fake Room, lists it in MeshUpdate | **PASS** |
+| B | Plexamp shows Fake Room as a player | **PASS** |
+| C | Plexamp offers it for grouping (go/no-go) | **PASS** |
+| D | Grouping → SetSinksForSource with both uuids; real node keeps playing (go/no-go) | **PASS** |
+| E | Ungrouping → updated list | **PASS** |
+| F | Fake Room's slider → SetSinkVolume | **PASS** |
+| G | Fake Room changes its own volume → Plexamp updates | **PASS** |
+| H | Fake Room leaves the group → Plexamp updates | **PASS** |
+| J | Fake Room joins C700's group from its own side (for Home Assistant → Plexamp) | **PASS** (needs a current `sentAt`) |
+| I | Second fake room, same IP, different ports | **PASS, with a caveat** (Plexamp needed a restart before it could group a node that appeared mid-session) | No go/no-go yet.
+
+## Versions
+| Item | Value | Source |
+|---|---|---|
+| Real node Caldera Music | **1.1.0** (`version`, `platformVersion`) | Observed: `GET http://192.168.10.100:32500/resources` |
+| Protocol notes (caldera-snapjack) | written for 1.0.44, mesh 2.0.0 | README |
+| Dev machine | Windows 10 22H2 (10.0.19045.6456), WSL2 kernel 6.18.58.1 | Observed |
+| Windows Python | 3.12.0 | Observed |
+| Caldera build | 1.1.0 (5729b05), image ghcr.io/aunefyren/caldera-music:latest, built 2026-09-14 | Host startup log |
+| Plexamp | 4.75.0 on iPhone (192.168.10.148), User-Agent `TREBLE/2.1` | Phone's GDM reply |
+| Caldera host | Debian 12 aarch64 (Raspberry Pi, HiFiBerry), host networking | Host session |
+| WSL Python | 3.12.3 | Observed |
+
+## Phase 0: preflight (2026-12-16)
+
+### Observed
+- WSL2 runs in **NAT mode**: eth0 = 172.19.28.112/20, default gateway 172.19.16.1 (vEthernet WSL). It is not on 192.168.10.0/24. No `.wslconfig` exists.
+- Windows host LAN address: **192.168.10.76** (adapter "Ethernet 4", network profile Private). There is also an OpenVPN DCO adapter.
+- Windows 10 19045 **does not support WSL mirrored networking** (that needs Windows 11 22H2+).
+- Ports 1998, 32500, 32412, 32414 and 44201: no listeners, in WSL or on Windows.
+- TCP 32500 and TCP 1998 on 192.168.10.100: **open** (connect succeeded from WSL, through NAT).
+- `/resources` on the real node returned:
+  `Player title="C700 Stereo Caldera" protocolCapabilities="timeline,playback,playqueues,playqueues-creation,mesh" machineIdentifier="caldera-f54851a1a082a93e05aa41c582c56d14" product="Caldera Music" version="1.1.0" deviceClass="speaker"`
+  Response headers include `uWebSockets: 20`, which matches the notes.
+- Beacon listen on 224.0.0.234:44201: **nothing received** in 6 s from WSL (expected, because of NAT) and **nothing received** in 12 s from Windows-native Python bound to 192.168.10.76.
+- Windows Firewall is enabled on every profile, with the default inbound action (block unsolicited). I could not list the per-app rules without admin rights.
+
+### Resolution (observed)
+- Caldera container network mode: `host` (`docker inspect` on the Caldera host). Bridge networking is ruled out.
+- On a retry after the firewall step, Windows-native Python received the beacon every second. Not verified: whether the "Caldera fake node" rules were created; the user's rule listing only matched `*python*`.
+  `{"available":true,"data":{"companionPort":32500,"node":{"addresses":[{"address":"192.168.10.100","name":"wlan0"}],"uuid":"7089fde1-aea5-4894-98a5-71210ce866b9","version":1},"port":1998,"proto":"tcp"},"interval":1000,"name":"C700 Stereo Caldera"}`
+- Real node identity: name `C700 Stereo Caldera`; mesh uuid `7089fde1-aea5-4894-98a5-71210ce866b9`; Plex machineIdentifier `caldera-f54851a1a082a93e05aa41c582c56d14`; mesh port 1998/tcp; Companion port 32500.
+- Existing python.exe rules (pre-existing, details need admin to read): 2 Allow, 2 Block. They're probably the Private-allow/Public-block pair Windows creates from a prompt, but that isn't verified.
+
+### Inferred / open (from before the fix)
+- The missing beacon on Windows has two candidate causes, and the evidence doesn't yet separate them:
+  (a) Windows Firewall blocks inbound UDP to python.exe.
+  (b) The Caldera container uses Docker bridge networking, so the multicast never leaves the host. TCP 1998 and 32500 would still look open through published ports.
+  A third possibility: 1.1.0 changed or dropped the beacon.
+- The `mesh` capability in `/resources` is new compared with the notes. It may be how Plexamp decides grouping support (Phase 1 will check).
+- **Decided:** the fake node runs on Windows-native Python (192.168.10.76), not in WSL (WSL is behind NAT, and mirrored mode isn't available on Windows 10).
+
+## Phase 1: baseline capture (2026-12-16, 07:57–08:06 UTC, captured on the Caldera host)
+
+Raw pcap and docker log stay on the Caldera host in `~/caldera-capture/`. The pcap contains tokens: don't copy it.
+
+### Observed: what Plexamp calls on :32500 (471 requests, all GET)
+| Route | Params | Count | Reply |
+|---|---|---|---|
+| `/player/timeline/poll` | wait=0/1, includeMetadata=1, commandID, type=music | 423 | text/xml MediaContainer with 3 Timelines; wait=1 is held about 5 s or until state changes |
+| `/resources` | – | 27 | Player XML (above), advertises `mesh` |
+| `/player/playback/setSinkVolume` | **sink**=<mesh uuid>, volume, commandID, type | 8 | 200, empty |
+| `/player/playback/pause` / `stop` | commandID, type | 4 / 2 | 200, empty |
+| `/player/playback/setSinksForSource` | source=<mesh uuid>, **sinks= (empty)**, commandID, type | 3 | 200, empty |
+| `/:/eventsource/notifications/mesh` | includeSinks=upnp,sonos | 2 | SSE stream (below) |
+| `/player/playback/playMedia`, `createPlayQueue` | standard Companion, token=REDACTED | 1 / 1 | 200, empty |
+
+- Every reply has CORS headers (`Access-Control-Allow-Origin: *`, `-Methods: POST, GET, OPTIONS, DELETE, PUT, HEAD`, `-Headers: *`, `-Allow-Private-Network: true`, `-Max-Age: 1209600`) and `uWebSockets: 20`.
+- Request headers: `X-Plex-Client-Identifier` (gets a `-wait` suffix on wait=1 polls), `X-Plex-Target-Client-Identifier` (the node's `caldera-…` id, or `*`), `X-Plex-Device-Name` (the *target's* name). No `X-Plex-Token` header; tokens appear only as `token=` in playMedia and createPlayQueue.
+- **The grouping UI is driven by the mesh event stream.** `GET /:/eventsource/notifications/mesh?includeSinks=upnp,sonos` streams:
+  - `event: players` → array of nodes: `address, alive, companionPort, host, uuid, playerIdentifier, playerName, meshVersion "2.0.0", version "1.1.0", volume, state, time, duration, key/title/parent*/grandparent*, playQueueID, playQueueItemID, playQueueSource, source, hasNextTrack, updateAvailable`
+  - `event: routes` → array of `{equalizer{bands,enabled,gain}, playerUuid, sourceUuid, volume}`
+  - `event: ping`, `data: {}` about every 3 s. players and routes are resent periodically and on every change.
+  - With one node: players = [self], routes = [{playerUuid = sourceUuid = self}].
+- Plexamp UI (user's description): a "home with music note" icon opens an overlay listing a group named "C700 Stereo Caldera" containing "C700 Stereo Caldera", with a **volume slider and a checkbox** per player. The slider sent `setSinkVolume`.
+- Opening the player picker sent `setSinksForSource?source=<self>&sinks=` (empty) three times, each followed by `pause`. Node log: "SnapjackBridge: Stop sending audio".
+- Switching Plexamp back to the phone sent nothing to the node.
+
+### Observed: mesh and UDP
+- The phone never connected to 1998 or 2000. Port 2000 had no traffic. The node is a WebSocket *client* on 1998 to 172.17.0.1, 172.18.0.1, 172.19.0.1 and 172.24.0.1 (its own docker bridge addresses), opened before the capture. Each sends a 21-byte frame every 15 s.
+- The node tried 192.168.10.61:1998 (RST) and 10.203.44.226:1998 (no answer).
+- GDM: the node answers M-SEARCH on 32412 with `Content-Type: plex/media-player, Port: 32500, Protocol: plex, Resource-Identifier: caldera-…, Name, Version: 1.1.0, Product: Caldera Music, Protocol-Version: 1, Protocol-Capabilities: timeline,playback,playqueues,playqueues-creation, Device-Class: speaker`. **No `mesh` in GDM**, unlike /resources. The node also broadcasts M-SEARCH to 255.255.255.255:32412 every 60 s. It doesn't listen on 32414.
+- The node listens on UDP 9999 (Xita), but its log says `device IP: 172.17.0.1`: it picked the docker0 address.
+- No traffic on 45290, 9999 or 5000–5010. No Xita activity with a single node.
+- 192.168.10.76 (this PC) sends M-SEARCH to 32412 and 32414 about every 5.4 s, from some Plex app on this PC. 192.168.10.171 also sends GDM M-SEARCH.
+
+### Inferred
+- The 21-byte frames are almost certainly client-masked WebSocket text frames carrying `{"data":"ping"}`: 2-byte header + 4-byte mask + 15-byte payload, and that JSON is exactly 15 bytes. This matches the notes' bare ping. Not yet decoded.
+- For **C (grouping offered)**, the real node probably has to list Fake Room in its own `players` event. That means the real node must accept Fake Room as a mesh peer (beacon + WS 1998 + peer state). That makes experiment A the gate for C.
+- The checkbox probably maps to `setSinksForSource` sent to the source node, with the full sink list.
+- 192.168.10.61 and 10.203.44.226 are probably remembered peers (an old node, or a VPN address). Unconfirmed.
+- The node connecting to its own bridge addresses suggests it enumerates local interfaces or self-discovers. The Xita docker0 address choice may break audio to real peers. That risk is outside this test.
+
+## Phase 2: fake node
+- `snapjack/` (stdlib only, no Home Assistant): `ws.py` (RFC 6455 framing), `mesh.py` (WS 1998 both directions), `companion.py` (HTTP 32500, mesh and state event streams, peer event subscription), `discovery.py` (beacon, GDM, audio sink), `node.py` (identity, routes, volume), `log.py` (JSONL with token redaction).
+- `fake_node.py`: `--name --ip --uuid --port --companion-port --audio-port --peer --allow`. Commands come from the console or a command file (`state/<name>.cmd`): `status, vol N, leave, group, send, quit`.
+- Stable identity in `state/fake-room.json` (git-ignored). Fake Room: mesh uuid `44bd2596-0235-4ecb-9200-b4fad4b4dfe8`, machineIdentifier `caldera-bc3c39114a3e7c3d168de3950f950cc1`.
+- **Allow-list:** the node only answers, and only dials, addresses given by `--ip`, `--peer` or `--allow`. Everything else is logged and refused, so it stays within the "only .100, the phone and this PC" rule.
+- Runs on **Windows-native Python** at 192.168.10.76. Smoke-tested in WSL with two instances peered with each other: discovery, WS both ways, group propagation, sink-volume forwarding, GDM, audio counting, 404 logging, token redaction, clean SIGINT shutdown.
+- Licence note: no code was copied from caldera-snapjack (it has no licence) or from Music Assistant. Replies were modelled on our own captures.
+
+## Phase 3: experiments
+
+### A. Does the real node connect to Fake Room or list it in MeshUpdate? **PASS**
+Evidence: `logs/fake-room-20261216T091822.jsonl` (75 s run, 09:18:22–09:19:38 local).
+- 09:18:22.572: our dial to 192.168.10.100:1998 got `101 Switching Protocols` (`uWebSockets: 20`).
+- 09:18:22.578, about 6 ms after our first beacon: **the real node dialed us** (`GET / HTTP/1.1`, standard WS headers, no subprotocol) and sent `Hello {capabilities:null, version:"1.0.0"}` then `SetNodeState {…, version:"1.0.0", volume:100}`.
+- On our outbound connection the real node (as server) sent `SetState` + `MeshUpdate []`, then MeshUpdate every 5.0 s.
+- **09:18:27.079: the real node's MeshUpdate lists Fake Room:** `[{"addresses":[{"address":"192.168.10.76","name":"ws"}],"name":"Fake Room","uuid":"44bd2596-…"}]`.
+- The real node subscribed to our `GET /:/eventsource/notifications` (state stream) twice. It dropped the first after 6 s and kept the second for the whole run.
+- Our subscription to its `/:/eventsource/notifications` delivered `event: state` with `version "1.1.0", meshVersion "2.0.0"`. It sends about every 12 s, not immediately on connect.
+- It pinged us with `{"data":"ping"}` every 15 s on the connection it dialed. This confirms the 21-byte frames seen in Phase 1.
+
+Evidence for B–D: `logs/fake-room-20261216T092115.jsonl` (run started 09:21:15) plus the user's screenshots (09:22 and 09:24).
+
+### B. Does Plexamp show Fake Room as a player? **PASS**
+- Screenshot 09:22, cast list: "Fake Room — Caldera Music" with the same Caldera icon as "C700 Stereo Caldera". Plexamp found us through GDM: its M-SEARCH reached us at 09:22:06 and we replied.
+
+### C. Does Plexamp offer it for grouping with the real node? **PASS (go/no-go #1)**
+- Screenshot 09:22, home-icon "Players" overlay: two separate groups, "C700 Stereo Caldera" and "Fake Room", each with a volume slider.
+- Screenshot 09:24, opening C700 Stereo Caldera: C700 is ticked and **Fake Room is offered as an unticked option** with a gear icon.
+- 09:23:47: the phone also opened **Fake Room's own** `/:/eventsource/notifications/mesh?includeSinks=upnp,sonos` stream.
+- The user noted that casting (choosing the playback target) and grouping (the home-icon overlay) are separate UIs.
+
+### D. On grouping, do we get SetSinksForSource with both uuids? **PASS**. Does the real node keep playing? **PASS**
+- Screenshot 09:24: both ticked under a group slider. The overlay now shows one group, "C700 Stereo Caldera…".
+- **09:24:13.000, WS from the real node:** `{"method":"SetSinksForSource","data":{"sinks":["7089fde1-…(C700)","44bd2596-…(Fake Room)"],"source":"7089fde1-…"}}`.
+- The phone sent no HTTP grouping request to Fake Room. Inferred: it sent `setSinksForSource` to the source node (C700), which passed it on over WS, as the notes describe.
+- The real node sent the same message **on both WS connections** (the one it dialed and the one we dialed).
+- 09:57:54: with the group in place, the user played a track on C700 ("plays fine" through the NAD). The real node's state stream showed playback (playQueueID 86940). Fake Room's group membership was unchanged.
+- **No audio packets reached Fake Room** on UDP 9999 during playback. We only bind 9999, so packets sent to another port, or to another address (the node's Xita log said `device IP: 172.17.0.1`), would be invisible to us. This doesn't matter for the bridge (audio is out of scope), but it's still an open question.
+
+### E. When ungrouped, do we receive the updated list? **PASS**
+- The user unticked Fake Room at 09:59. The overlay split back into two groups, and C700 kept playing.
+- **09:59:39.658, WS from the real node** (on both connections): `SetSinksForSource {"sinks":["7089fde1-…(C700)"],"source":"7089fde1-…"}`. On 1.1.0, ungrouping is the same message with the remaining sinks; the source stays in its own list.
+
+### F. Does Fake Room's volume slider reach us as SetSinkVolume? **PASS**
+- Evidence: `logs/fake-room-20261216T092115.jsonl`. The user dragged Fake Room's slider in the group view at about 09:58:35.
+- WS from the real node, on the connection **it dialed** (in:…:45448): `SetSinkVolume {"volume":92}`, then 67, 55, 47, 43, 39, about 200 ms apart (09:58:35.657 → 36.667). There's no `sink` field: the target is implied by the connection, as the notes say.
+- The phone sent no HTTP to Fake Room for this. Inferred: Plexamp sent `setSinkVolume?sink=<Fake Room>` to C700, which forwarded it.
+- Fake Room answered each change with SetNodeState (volume N) on both connections.
+
+### G. When Fake Room changes its own volume, does Plexamp update? **PASS**
+- The group was re-formed at 10:00:19 (WS `SetSinksForSource [C700, Fake Room]`, as in D).
+- 10:00:32.861: Fake Room set its volume to 80 (command file), then to 20 at 10:00:38.862. Each time it sent `SetNodeState {…, "source":"7089fde1-…(C700)", "version":"1.0.0", "volume":N}` to the real node and updated its own mesh stream.
+- The user watching the group screen: **"it moved"**.
+- Because the phone also has Fake Room's own mesh stream open, the slider could have moved from either source. To separate them, I read the **real node's** `/:/eventsource/notifications/mesh` (10:01, 20 s): `players` and `routes` both show **Fake Room volume 20**, `route 44bd2596 → source 7089fde1`. **The real node accepted our SetNodeState as Fake Room's volume.**
+- C700 changed from playing to paused during that read (presumably a user action).
+
+### H. If Fake Room removes itself from the group, does Plexamp update? **PASS**
+- 10:01:35.868: Fake Room sent `SetSinksForSource {"sinks":["7089fde1-…"],"source":"7089fde1-…"}`, with Fake Room as the envelope `source`, on the connection we dialed.
+- The real node's mesh stream, read before and after: `route 44bd2596 → source 7089fde1` (twice), then **`route 44bd2596 → source 44bd2596`** (Fake Room on its own). The real node accepted a group change from a sink and published it to controllers.
+- The real node didn't echo a SetSinksForSource back to Fake Room.
+- The user, without touching anything: "It is now two groups, casting to C700 still plays fine."
+
+### I. Can a second fake room run on the same IP with different ports? **PASS, with a caveat**
+- "Fake Room 2" (uuid `11062f95-…`): mesh 2000/tcp, Companion 32501/tcp, audio 5000/udp, same IP 192.168.10.76. Both instances share UDP 32412 (GDM) and 44201 (beacon) with SO_REUSEADDR on Windows, and both received broadcasts. Log: `logs/fake-room-2-20261216T113829.jsonl`.
+- 11:38:29: the real node connected to Fake Room 2 on port **2000** (taken from its beacon) within 30 ms, and its MeshUpdate listed both fakes. The two fakes also meshed with each other.
+- User: both appear in the cast list and as separate groups in the overlay, and all three could be grouped. But **"had to restart app"**.
+- Log evidence for the caveat: 11:39:25–11:39:43, the real node sent `SetSinksForSource` **14 times, always `[C700, Fake Room]`, never Fake Room 2**. At 11:39:48 the phone opened Fake Room 2's own `/:/eventsource/notifications/mesh` for the first time (after the app restart). At 11:39:56 came `[C700, Fake Room, Fake Room 2]`.
+- Inferred: Plexamp opens per-node mesh streams when the app starts, and a node that appears mid-session can't join a group until it has done so. It's unconfirmed whether Plexamp or the real node dropped Fake Room 2 from the list; the phone→C700 request wasn't captured.
+
+### J. Can Fake Room join a group from its own side? **PASS** (added after the Home Assistant design discussion)
+Needed for Home Assistant → Plexamp: a speaker grouped with the NAD in Home Assistant should appear in C700's group in Plexamp.
+- Attempt 1, 11:51:32: a hand-written `SetSinksForSource {source: C700, sinks: [C700, Fake Room]}` with **`sentAt: 0`**. The real node's routes didn't change over 50 s (5 snapshots).
+- Attempt 2, 11:52:50: the same message through the new `join` command, with **`sentAt` = now**. The real node's routes changed to `Fake Room → C700` in the next snapshot. `leave` at 11:53:15 changed them back to `Fake Room → Fake Room`.
+- Inferred: the real node resolves group changes by `sentAt` (last write wins) and ignores changes older than its current state. **The bridge host's clock must be accurate (NTP).** A slow clock could make Home Assistant-side changes silently ineffective.
+
+### Other observations during Phase 3
+- **Reconnection works.** 11:37:13–18: every connection to Fake Room dropped with Windows network errors (probably PC sleep or an adapter reset). Fake Room redialed the real node, and the real node redialed Fake Room, without help.
+- **The real node expires dead peers.** When a fake stops: `players[].alive` changes to `false` for a few seconds, then the node is removed from players and routes.
+- **Bug found and fixed in our fake node:** it kept dead peers in its MeshUpdate forever, and the real node then re-added a dead Fake Room 2 (11:41) on our word. Peers now expire 5 s after their last beacon unless connected. Verified against the real node at 11:43:50: Fake Room 2 disappeared and stayed gone. **A bridge must expire peers too, or it will resurrect nodes in the real mesh.**
+- **Bug found and fixed:** on Windows, shutdown printed `RuntimeError: Event loop is closed` because connections were tidied up after the loop closed. Connections are now aborted before the loop closes. Verified on Windows and Linux: no errors on stderr, `shutdown` logged. (Stopped through `quit`/command file and SIGINT on Linux. **Ctrl-C in a Windows console is not yet tested.**)
+- **Unexplained group dissolution.** After 11:39:56 (three-way group), the real node's routes at 11:41:08 showed every node on its own source, and C700 was `stopped`. **No `SetSinksForSource` reached either fake**, so both still believed they were grouped. Whether the user ungrouped or stopped playback in between is pending confirmation. Either way, our view and the real node's disagreed.
+
+## Corrections to protocol notes
+- Beacon **source port is 44201**, not an ephemeral port as the notes say.
+- The beacon format otherwise matches the notes exactly on 1.1.0 (same fields; interval 1000).
+- The mesh uuid (beacon) and the Plex machineIdentifier (`caldera-<32 hex>`) are separate identifiers. A fake node needs both.
+- **Hello and SetNodeState/SetState `version` is "1.0.0" on 1.1.0.** Only the event-stream `version` says "1.1.0".
+- **Roles are asymmetric:** the dialing side sends Hello + SetNodeState and then a bare ping every 15 s. The accepting side sends SetState + MeshUpdate and then MeshUpdate every 5 s. Hello is *not* sent by both ends.
+- **MeshUpdate lists the sender's known peers, excluding itself** (`[]` when alone). A peer learned over WS is listed with address name `"ws"` and the beacon's name.
+- **Peers do subscribe to each other's `/:/eventsource/notifications`** (state stream), as the notes say.
+- **On 1.1.0 the source does include itself in `sinks`** when grouping (`[C700, Fake Room]`). The empty list seen in Phase 1 is a detach or reset.
+- **`setSinksForSource` with an empty `sinks=`** is sent (a detach or reset). The notes claim "a source always includes itself as a sink", which isn't the case here.
+- **`setSinkVolume` is also a Companion HTTP route** (`sink=<uuid>&volume=N`), sent to the source node. The notes only list it as a WS message.
+- **The mesh event stream path is `/:/eventsource/notifications/mesh?includeSinks=upnp,sonos`**, with `players` and `routes` events (not `state`). The notes' `/:/eventsource/notifications` `state` stream may be the peer-to-peer one. Not yet seen on 1.1.0.
+- GDM reply format and capabilities are now documented (no `mesh` in GDM).
+- The real node runs 1.1.0, not 1.0.44. Every claim in the notes is still unverified on 1.1.0.
+- `/resources` payload (not documented in the notes) is recorded above.
+
+## Open questions
+- **Why did the three-way group dissolve without a SetSinksForSource to the sinks (11:39:56 → 11:41:08)?** Did playback stop dissolve it, did Plexamp change routes another way, or was it a user action? A host capture during a repeat would show it.
+- Can Plexamp group a node that appeared mid-session without an app restart? Is the cause Plexamp or the real node?
+- Where does the real node send audio for a sink? Nothing reached UDP 9999 or 5000. Check with a host capture filtered on 192.168.10.76, and note the docker0 `device IP` in the Xita log. This only matters if audio comes back into scope.
+- Is Ctrl-C clean in a Windows console?
+- Are 192.168.10.61 and 10.203.44.226 old Caldera nodes? Does the node keep a stored peer list?
+- Who sends Hello first on a new WS connection, and what does 1.1.0 send? (The node's existing connections were opened before the capture.)
+- The real node uses **Wi-Fi (wlan0)**. Multicast over Wi-Fi can be lossy, which may matter for discovery reliability later.
+
+## Verdict: **GO** for the bridge
+
+Plexamp groups a self-run fake node with a real Caldera 1.1.0 node. Every control path the bridge needs works both ways, using only the mesh protocol (beacon, WS 1998, Companion and event streams), without touching the real node:
+- Group and ungroup reach the fake node as `SetSinksForSource` (D, E).
+- Volume reaches the fake node as `SetSinkVolume` (F).
+- The fake node can push its own volume (G) and leave a group (H), and the real node and Plexamp follow.
+- Several fake rooms can share one IP (I), so one bridge process can represent many Home Assistant players.
+- The real node kept playing normally throughout.
+
+**Conditions and risks for the bridge design:**
+0. **Accurate clock on the bridge host.** Group changes carry `sentAt`, and a stale one was ignored (J).
+1. **Use the source node's mesh `routes` stream as the source of truth** for membership, not just incoming `SetSinksForSource`: we saw a group dissolve without any message to the sinks. Subscribe to `/:/eventsource/notifications/mesh` on each real node and reconcile.
+2. **Long-lived, stable identities.** Keep the uuid and machineIdentifier stable, and keep the process running. Plexamp may need an app restart to group a node that appeared mid-session.
+3. **Expire peers correctly** (beacon interval 1 s), or the bridge will re-advertise dead nodes into the real mesh.
+4. **Run it with LAN-level networking** (host networking on Linux, e.g. the Home Assistant host). WSL2 NAT doesn't work, and Docker bridge networking won't carry the beacon or GDM.
+5. **Protocol risk:** this is closed and reverse-engineered, and verified only against 1.1.0 (5729b05) with Plexamp 4.75.0 on iOS. Pin versions and keep this fake node as a regression check after updates.
+6. The real node sent no audio to the fake sinks, and nothing broke. If a future version insists on an audio handshake, the fake may need to acknowledge it.
+
+**Suggested next step:** confirm the open question about group dissolution with one host capture. Then design the bridge: one process, N fake nodes (one per Home Assistant `media_player`), with group, volume and leave events mapped to `media_player.join`, `unjoin` and `volume_set`.
+
+## Build (2026-12-16)
+The bridge is built as the Home Assistant integration `custom_components/caldera_bridge`.
+Its protocol code (`snapjack/`) has no Home Assistant imports and is shared with the
+probe `dev/fake_node.py`.
+
+- Tested offline only: 24 tests pass in Docker (Python 3.14, current
+  pytest-homeassistant-custom-component), five runs in a row; ruff is clean. The
+  library tests run two hosts over loopback, one standing in for the real node; the
+  Home Assistant tests use a fake mesh host.
+- **Not yet tested against the real node, Plexamp or Bluesound speakers.** That needs
+  a Linux Home Assistant on the LAN with host networking (see README). Re-run B–J
+  there before relying on it.
+- One bug found by the tests and fixed: a dragged volume slider could stop reaching
+  the speaker after the first step, because Home Assistant starts tasks eagerly.
+- Design choices that follow from the conditions above: the anchor (the speaker
+  playing the Caldera node) always leads; rooms never lead (condition 1 and the BluOS
+  "Cannot move input source" limit); identities and ports are stored per speaker
+  (condition 2); peers expire after 5 s without a beacon (condition 3); group changes
+  settle for 5 s and volume for 3 s before Home Assistant's state is trusted again, so
+  changes are not echoed back.
+
+## Live test on a development Home Assistant (2026-12-16, from 13:20 UTC)
+Dev Home Assistant 2026.12.2 on .171 (`network_mode: host`, port 8124, its own config,
+NET_RAW and NET_ADMIN dropped so it stays off the host's Bluetooth adapter), with
+Bluesound Alt 1.7.0. Rooms: Pulse Flex Office (1998/32500), Pulse Flex Bathroom
+(1999/32501), Pulse Soundbar (2000/32502); anchor: the NAD C700.
+
+- **Setup worked:** discovery found the node; C700 listed all three rooms as alive;
+  Plexamp (after an app restart) showed them, with Office and Bathroom already in
+  C700's group because Home Assistant had them grouped with the NAD.
+- **Bug found and fixed: volume reached the wrong room.** Observed: C700 first dialled
+  each room on its own port, then within milliseconds dropped those and dialled port
+  1998 three times. Bathroom's slider then arrived as SetSinkVolume on one of those
+  connections to Office's port, so the bridge set Office's volume. Cause (inferred,
+  then confirmed by the fix): each room's MeshUpdate listed its sibling rooms, and
+  itself, with an address but no port, and C700 dials such peers on 1998. MeshUpdate
+  now lists only real peers. After the fix C700 holds one connection per room on the
+  right port, and each slider arrived at its own room (13:28–13:29).
+- **Correction to experiment I:** a second room on the same IP only works if
+  MeshUpdate does not advertise it. The probe used then did advertise it, so C700
+  probably reached Fake Room 2 on 1998 as well; that test did not check routing.
+- **Grouping from Plexamp works with real speakers (D and E):** ticking Pulse Soundbar
+  (13:30:43) grouped it with the NAD in Home Assistant and it played the C700's audio;
+  unticking Office (13:31:53) stopped it at once.
+- **Bug found and fixed: a room unticked itself ~10 s after a change.** Observed: C700's
+  `routes` list shows, for each room, the source that room last reported in
+  SetNodeState (checked against our log at 13:33–13:36). Our rooms did not report
+  when C700 regrouped them, so C700's routes went stale; after the 10 s grace the
+  bridge trusted them and removed Office (13:32:27, `origin: reconcile`). Rooms now
+  send SetNodeState whenever the mesh regroups them; after the fix C700's routes and
+  the bridge agreed.
+- **Unexplained:** at 13:32:16–17 C700 re-added Office and removed Soundbar, with no
+  message from the bridge just before. Possibly Plexamp acting on the stale routes;
+  not confirmed.
+- **Retest after the fix (13:37–13:39):** ticking Soundbar and unticking Office both held
+  for over 20 s; no `reconcile` corrections; C700's routes matched the bridge.
+- **Home Assistant → Plexamp works (13:40–13:41):** `media_player.unjoin` on Bathroom
+  unticked it in Plexamp; `volume_set` 0.2 on Soundbar moved its Plexamp slider to 20;
+  `media_player.join` on the NAD ticked Bathroom again and it played. The bridge log
+  shows each as a local change (13:40:43, 13:41:11, 13:41:25).
+
+### Live test verdict
+Every path the bridge needs worked with real speakers: grouping, ungrouping and
+volume from Plexamp, and the same three from Home Assistant. Two bugs were found
+live and fixed (wrong-room volume; stale routes). Not yet tested live: a speaker
+going unavailable, Home Assistant restarting mid-group, adding a speaker in the
+options, and running for days.
+
+## Pass-through experiment (2026-12-16, 14:49–14:59 local time)
+Question: can Plexamp cast to one of our virtual players, with the real node doing the
+playing, so every Plexamp player is a Home Assistant speaker whose slider is that
+speaker's own volume? Probe: `dev/fake_node.py --upstream 192.168.10.100` with rooms
+"Fake Living Room" (passes playback to C700) and "Fake Kitchen", in one process.
+
+| Step | Result | Evidence |
+|---|---|---|
+| Plexamp lists and casts to Fake Living Room | PASS | user; createPlayQueue at 14:51:20 forwarded |
+| Playback through C700 to the NAD, correct track and progress | PASS | user; 212 timeline polls forwarded, all 200 |
+| Pause, play, skip, seek | PASS, "low delay" | forwarded, answered in 0–16 ms |
+| Fake Living Room leads a group with Fake Kitchen | PASS | setSinksForSource sent to our room at 14:53:30; C700's routes then showed Kitchen under Fake Living Room |
+| Volume stays ours | PASS | sliders reached the probe; C700 stayed at 100 |
+| Tokens | redacted | no unredacted token in the log |
+
+Volume, observed:
+- The **now-playing slider** is a group volume: Plexamp sends `setSinkVolume` for each
+  group member to the room it is casting to (both stepped 95 → 0 together).
+- Each **group-overlay slider** sends `setSinkVolume` for that room only.
+- No `setParameters?volume=` was seen; the pass-through handles it anyway.
+- Plexamp sent no empty `setSinksForSource` when the player was selected (it did in
+  the baseline, on the real node).
+
+Verdict: **GO** for pass-through. The real node stays visible in Plexamp ("C700 Stereo
+Caldera"); using it directly brings back the master-volume behaviour.
+
+## Pass-through built into the integration (live, 2026-12-16, 14:01–14:07 UTC)
+The anchor (the NAD) now has its own room, "C700 Amplifier", which passes playback to
+the Caldera node (found by its mesh uuid) and leads the groups; grouping in Home
+Assistant joins rooms to it.
+
+- Casting to C700 Amplifier: play, pause, skip, seek, track and progress all worked
+  (user); 249 forwarded requests, all `200 OK`.
+- Every slider set the real speaker: the anchor's slider the NAD, each Pulse its own,
+  the now-playing slider all of the group (user). C700's own volume stayed at 100.
+- Unticking Soundbar in C700 Amplifier's group removed it (14:06:25) and it stayed out.
+- C700's routes listed the Pulses under C700 Amplifier, matching the bridge.
+- Not re-tested live in this build: ticking a speaker into C700 Amplifier's group from
+  Plexamp (tested on the probe, and under C700 before).

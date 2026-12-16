@@ -423,6 +423,12 @@ async def test_pass_through_to_a_real_node(socket_enabled) -> None:
             f"&sinks={KITCHEN},{OFFICE}"
         )
         assert host.rooms[OFFICE].membership == KITCHEN
+
+        # The real node is not listed to Plexamp: our room stands in for it.
+        host.peers[REAL] = Peer(
+            REAL, ip=LOOPBACK, last_beacon=time.monotonic(), player={"uuid": REAL}
+        )
+        assert REAL not in [p["uuid"] for p in host.players_for(room)]
         assert ("membership", "Office", KITCHEN) in recorder.events
         # Tokens never reach the log unredacted.
         assert "SECRET" not in json.dumps(list(host.events), default=str)

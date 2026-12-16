@@ -331,3 +331,24 @@ Assistant joins rooms to it.
 - C700's routes listed the Pulses under C700 Amplifier, matching the bridge.
 - Not re-tested live in this build: ticking a speaker into C700 Amplifier's group from
   Plexamp (tested on the probe, and under C700 before).
+
+## Hiding the native Caldera player (2026-12-16, ~15:20–15:45 local time)
+Goal: Plexamp should list only the bridge's players, not "C700 Stereo Caldera" too.
+Caldera 1.1.0 has no option for it (`--help`, `--prefs`; `audio.masterVolume` confirms
+its slider is a software master volume). Tests with the probe passing through to C700:
+
+| Change | Result |
+|---|---|
+| Bridge leaves the node it plays through out of its `players`/`routes` | Gone from the group overlay |
+| Caldera host drops outgoing UDP from 32412 (GDM replies) | Still in the cast list; verified no GDM reply reaches this PC |
+| ...and drops outgoing UDP to 44201 (beacons) | Still listed on Wi-Fi; gone on cellular |
+| ...and rejects TCP 32500 from the phone | **Gone** after a refresh; casting to Fake Living Room still played |
+
+Inferred: Plexamp remembers players and, on refresh, checks each remembered address
+directly on its Companion port; plex.tv is not the source (cellular dropped it). The
+beacon block was not needed and was removed.
+
+Final test, GDM and phone rules removed: an allow-list on TCP 32500 (loopback, the
+Home Assistant host .171, this PC .76; reject the rest) alone keeps C700 out of the
+cast list, and casting to Fake Living Room still plays. One rule is enough; the GDM
+block is not needed. (The README documents this allow-list.)

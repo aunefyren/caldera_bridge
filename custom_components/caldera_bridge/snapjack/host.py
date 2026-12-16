@@ -370,7 +370,7 @@ class MeshHost:
             for r in self.rooms.values()
             if r is not room and r.available
         ]
-        out += [p.player for p in self.live_peers() if p.player]
+        out += [p.player for p in self.listed_peers() if p.player]
         return out
 
     def routes_for(self, room: Room) -> list[dict[str, Any]]:
@@ -380,8 +380,28 @@ class MeshHost:
             for r in self.rooms.values()
             if r is not room and r.available
         ]
-        out += [p.route for p in self.live_peers() if p.route]
+        out += [p.route for p in self.listed_peers() if p.route]
         return out
+
+    def is_upstream(self, peer: Peer) -> bool:
+        """Return whether one of our rooms plays through this peer."""
+        for room in self.rooms.values():
+            upstream = room.config.upstream
+            if upstream is not None and (
+                peer.uuid == upstream.uuid
+                or (not upstream.uuid and peer.ip and peer.ip == upstream.ip)
+            ):
+                return True
+        return False
+
+    def listed_peers(self) -> list[Peer]:
+        """Return the peers to show Plexamp, leaving out the nodes we play through.
+
+        Our room stands in for such a node; listing both would show the same
+        speaker twice, and casting to the node directly turns its own master
+        volume, which quiets every grouped speaker.
+        """
+        return [p for p in self.live_peers() if not self.is_upstream(p)]
 
     # ------------------------------------------------------------------ groups
     def group_sinks(self, source: str) -> list[str]:

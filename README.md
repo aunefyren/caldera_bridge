@@ -60,12 +60,70 @@ By hand: copy `custom_components/caldera_bridge` into your Home Assistant
 Change the anchor and speakers later under **Configure**. Each speaker keeps its
 identity and ports, so Plexamp knows it after a restart.
 
+## Hiding the Caldera node's own player
+
+Plexamp also lists the Caldera node itself, and casting to it makes its slider
+Caldera's own master volume again. The bridge leaves the node out of its group
+lists. To hide it from the cast list too, firewall the Caldera host so that only
+the Home Assistant host (and the host itself) can reach its Companion port.
+Plexamp then drops it on the next refresh. On the Caldera host, with Home
+Assistant at `HA_IP` (and 32500 replaced if you changed Caldera's
+`companion.port`):
+
+```
+sudo iptables -I INPUT -p tcp --dport 32500 -j REJECT
+sudo iptables -I INPUT -p tcp --dport 32500 -s HA_IP -j ACCEPT
+sudo iptables -I INPUT -p tcp --dport 32500 -i lo -j ACCEPT
+```
+
+Try them first: they are gone after a reboot, so a mistake is easy to undo.
+Remove them again with the same commands, `-D` in place of `-I`.
+
+To keep them, add them at boot with a small service rather than saving them
+with `iptables-persistent`, which would also save Docker's own rules and can
+clash with them at the next boot. Create
+`/etc/systemd/system/caldera-companion-firewall.service`, with your Home
+Assistant host in place of `HA_IP`:
+
+```ini
+[Unit]
+Description=Only let Home Assistant reach Caldera's Plex Companion port
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/iptables -I INPUT -p tcp --dport 32500 -j REJECT
+ExecStart=/usr/sbin/iptables -I INPUT -p tcp --dport 32500 -s HA_IP -j ACCEPT
+ExecStart=/usr/sbin/iptables -I INPUT -p tcp --dport 32500 -i lo -j ACCEPT
+ExecStop=/usr/sbin/iptables -D INPUT -p tcp --dport 32500 -i lo -j ACCEPT
+ExecStop=/usr/sbin/iptables -D INPUT -p tcp --dport 32500 -s HA_IP -j ACCEPT
+ExecStop=/usr/sbin/iptables -D INPUT -p tcp --dport 32500 -j REJECT
+
+[Install]
+WantedBy=multi-user.target
+```
+
+The service uses `/usr/sbin/iptables`; check the path with `command -v iptables`.
+Remove any rules you added by hand first, or they will be there twice, then:
+
+```
+sudo systemctl daemon-reload
+sudo systemctl enable --now caldera-companion-firewall
+```
+
+`sudo systemctl disable --now caldera-companion-firewall` removes the rules
+again. Afterwards, check that the Caldera container still reports `healthy`
+(`docker inspect -f '{{.State.Health.Status}}' <container>`): its health check
+uses the loopback rule. See FINDINGS.md for how this was tested.
+
 ## Limitations
 
 - Cast to the anchor. Casting to one of the other speakers directly is not
   supported: it is listed but does nothing.
-- The Caldera node itself still shows up in Plexamp. Casting to it works, but its
-  slider is then Caldera's own volume, which turns down every grouped speaker.
+- The Caldera node itself shows up in Plexamp unless you firewall it (above).
+  Casting to it works, but its slider is then Caldera's own volume, which turns
+  down every grouped speaker.
 - The anchor leads every group: a BluOS player that is playing an input cannot
   hand its group over to another player.
 - One Caldera node per Home Assistant.

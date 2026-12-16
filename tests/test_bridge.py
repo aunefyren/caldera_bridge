@@ -303,6 +303,8 @@ async def test_anchor_volume_both_ways(hass: HomeAssistant, bridge: Bridge) -> N
     await hass.async_block_till_done()
     assert volume_sets[-1].data == {"entity_id": ANCHOR, "volume_level": 0.35}
 
+    # Past the settle time; the state change may be handled as soon as it is set.
+    bridge._volume_settle.clear()
     hass.states.async_set(
         ANCHOR,
         "playing",
@@ -312,6 +314,5 @@ async def test_anchor_volume_both_ways(hass: HomeAssistant, bridge: Bridge) -> N
             "volume_level": 0.6,
         },
     )
-    bridge._volume_settle.clear()
     await hass.async_block_till_done()
     assert room(bridge, ANCHOR).calls[-1] == ("set_volume", 60)

@@ -467,3 +467,20 @@ Office and Bathroom, no Caldera node.
   28 s later, whatever `window` asks for. It is now read again until it is complete.
 - A member of a group reports its leader's playback as its own, so its state must not be
   followed.
+
+## Song details on a BluOS display (2026-12-17, issue #1)
+`dev/metadata_probe.py` against a NAD C700 (BluOS 4.18.26), read back from `/Status`. The
+user saw the second song and its cover on the display.
+
+| Sent as | Result |
+|---|---|
+| Web radio details (ICY) in FLAC | **Shown**: `StreamTitle` as line 2, `StreamUrl` as the cover, both changing with the song |
+| ICY in MP3 | Not conclusive: the title was left over from the test before |
+| `title1` and `image` as `/Play` parameters (undocumented) | Shown, but fixed for the whole stream |
+| A chained Ogg FLAC stream | Not shown; BluOS took it for Ogg Vorbis |
+| Tags and cover in the FLAC header | Not shown |
+
+- BluOS asks for ICY with `Icy-MetaData: 1`. Line 1 is `icy-name`, fixed for the stream.
+- Details sent 12 s into the audio were on display about 16 s after `/Play`, though they were
+  sent 8 s ahead: BluOS shows them when playback gets there.
+- Every speaker in the group fetches the cover itself.

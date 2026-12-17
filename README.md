@@ -16,6 +16,10 @@ between them, and Home Assistant tells the speaker to play it. Everything is con
 44.1 kHz, 16-bit FLAC. The speakers never see your Plex token. What you play is reported
 to the Plex server, as from any other player.
 
+Speakers that can show song details of web radio show the artist, title and cover of each
+song. The station name above them stays "Plexamp". The time shown is that of the whole
+stream, not of the song.
+
 Play, seek and skip take 2 to 3 seconds to be heard, because the speaker buffers first.
 Grouping uses the speakers' own grouping in Home Assistant, so only speakers that can be
 grouped there can be grouped in Plexamp.

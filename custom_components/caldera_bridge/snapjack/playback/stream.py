@@ -23,6 +23,8 @@ from ..ws import STREAM_ERRORS, read_http_head
 
 Log = Callable[..., None]
 CHUNK = 16384
+METAINT = 16000  # bytes of audio between two places for song details
+STATION = "Plexamp"  # shown by speakers above the song, the same for a whole stream
 MAX_FAILURES = 5  # unplayable tracks in a row before giving up
 
 
@@ -67,7 +69,11 @@ class Track:
     duration_ms: int
     fetch: Callable[[], Awaitable[str]]
     meta: dict[str, Any] = field(default_factory=dict)
+    artist: str = ""
+    fetch_cover: Callable[[], Awaitable[bytes]] | None = None  # a JPEG
+    cover_id: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     _task: asyncio.Task | None = None
+    _cover: asyncio.Task | None = None
 
     def prefetch(self) -> asyncio.Task:
         if self._task is None or (
@@ -80,8 +86,21 @@ class Track:
         # Shielded: a speaker dropping one connection must not cancel the download.
         return await asyncio.shield(self.prefetch())
 
+    async def cover(self) -> bytes:
+        """Return the cover, fetched once: a group's speakers all ask for it."""
+        if self.fetch_cover is None:
+            raise OSError("no cover")
+        if self._cover is None or (
+            self._cover.done() and (self._cover.cancelled() or self._cover.exception())
+        ):
+            self._cover = asyncio.ensure_future(self.fetch_cover())
+        return await asyncio.shield(self._cover)
+
     def discard(self) -> None:
         """Delete the local file; it is fetched again if needed."""
+        if self._cover is not None:
+            self._cover.cancel()
+            self._cover = None
         task, self._task = self._task, None
         if task is None:
             return
@@ -90,6 +109,36 @@ class Track:
         elif not task.cancelled() and task.exception() is None:
             with contextlib.suppress(OSError):  # Windows: still open elsewhere
                 os.unlink(task.result())
+
+
+class SongDetails:
+    """Puts each song's title, artist and cover into the audio, as web radio does.
+
+    Only for a speaker that asks for it. The details sit where the song starts, so
+    the speaker shows them when it gets there, however far ahead the audio is sent.
+    """
+
+    def __init__(self, render: Render) -> None:
+        self.render = render
+        self.left = METAINT  # bytes of audio until the next place for details
+        self.told: Track | None = None
+
+    def insert(self, data: bytes) -> bytes:
+        """Return the audio with details at every METAINT bytes."""
+        out = []
+        while len(data) >= self.left:
+            out += [data[: self.left], self._block()]
+            data, self.left = data[self.left :], METAINT
+        self.left -= len(data)
+        return b"".join([*out, data])
+
+    def _block(self) -> bytes:
+        marks = self.render.marks
+        track = marks[-1][1] if marks else None
+        if track is None or track is self.told:
+            return b"\0"
+        self.told = track
+        return self.render.stream.song_details(track)
 
 
 class Render:
@@ -201,6 +250,7 @@ class Stream:
         # returns the seconds heard so far.
         self.on_reconnect: Callable[[], float] = lambda: 0.0
         self.connections: set[asyncio.Task] = set()
+        self.covers: dict[str, Track] = {}  # the ones a speaker was told of
 
     @property
     def url(self) -> str:
@@ -208,6 +258,25 @@ class Stream:
             f"http://{self.server.ip}:{self.server.port}"
             f"/stream/{self.id}.{self.server.fmt.codec}"
         )
+
+    def song_details(self, track: Track) -> bytes:
+        """Return a track's details as a block to put in the audio."""
+
+        def clean(text: str, limit: int) -> str:
+            # The text ends at the first quote followed by a semicolon.
+            text = " ".join(text.replace("';", "\u2019;").split())
+            return text.encode()[:limit].decode("utf-8", "ignore")
+
+        names = (clean(track.artist, 500), clean(track.title, 500))
+        text = f"StreamTitle='{' - '.join(name for name in names if name)}';"
+        if track.fetch_cover is not None:
+            self.covers[track.cover_id] = track
+            base = f"http://{self.server.ip}:{self.server.port}"
+            text += f"StreamUrl='{base}/cover/{track.cover_id}.jpg';"
+        self.server.log("details_sent", title=track.title)
+        data = text.encode()
+        size = -(-len(data) // 16)  # counted in 16 bytes, padded with zeros
+        return bytes([size]) + data.ljust(size * 16, b"\0")
 
     def position(self, elapsed: float) -> tuple[Track, int]:
         """Return (track, ms) for `elapsed` seconds of heard audio."""
@@ -291,7 +360,11 @@ class StreamServer:
         try:
             start, headers, _raw = await asyncio.wait_for(read_http_head(reader), 10)
             method, path = ([*start.split(" "), "", ""])[:2]
-            name = path.partition("?")[0].removeprefix("/stream/").rpartition(".")[0]
+            path = path.partition("?")[0]
+            if path.startswith("/cover/") and method == "GET":
+                await self._send_cover(path, writer)
+                return
+            name = path.removeprefix("/stream/").rpartition(".")[0]
             stream = self.streams.get(name)
             # What speakers ask for (Range, HEAD, reconnects) is worth knowing.
             self.log(
@@ -306,17 +379,19 @@ class StreamServer:
                 writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
                 await writer.drain()
                 return
+            details = headers.get("icy-metadata") == "1"
+            icy = f"icy-name: {STATION}\r\nicy-metaint: {METAINT}\r\n"
             writer.write(
                 (
                     f"HTTP/1.1 200 OK\r\nContent-Type: {self.fmt.content_type}\r\n"
                     "Cache-Control: no-store\r\nAccept-Ranges: none\r\n"
-                    "Connection: close\r\n\r\n"
+                    f"{icy if details else ''}Connection: close\r\n\r\n"
                 ).encode()
             )
             await writer.drain()
             if method == "GET":
                 stream.connections.add(task)
-                await self._send(stream, writer, ip)
+                await self._send(stream, writer, ip, details)
         except STREAM_ERRORS as err:
             self.log("stream_dropped", ip=ip, error=repr(err))
         except asyncio.CancelledError:
@@ -326,8 +401,28 @@ class StreamServer:
                 stream.connections.discard(task)
             writer.close()
 
+    async def _send_cover(self, path: str, writer: asyncio.StreamWriter) -> None:
+        """Send a cover from here, so the speaker needs no access to Plex."""
+        name = path.removeprefix("/cover/").rpartition(".")[0]
+        tracks = (stream.covers.get(name) for stream in self.streams.values())
+        track = next((track for track in tracks if track is not None), None)
+        status, data = "404 Not Found", b""
+        if track is not None:
+            try:
+                status, data = "200 OK", await track.cover()
+            except Exception as err:  # whatever fetching raises; play on without it
+                self.log("cover_failed", title=track.title, error=repr(err))
+        writer.write(
+            (
+                f"HTTP/1.1 {status}\r\nContent-Type: image/jpeg\r\n"
+                f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n"
+            ).encode()
+            + data
+        )
+        await writer.drain()
+
     async def _send(
-        self, stream: Stream, writer: asyncio.StreamWriter, ip: str
+        self, stream: Stream, writer: asyncio.StreamWriter, ip: str, details: bool
     ) -> None:
         # Grouped speakers may each connect; the first live one sets the clock.
         old, render = stream.render, Render(stream, ip)
@@ -354,10 +449,10 @@ class StreamServer:
             stdout=asyncio.subprocess.PIPE,
         )
         feeder = asyncio.create_task(render.feed(encoder.stdin))
-        sent = 0
+        sent, songs = 0, SongDetails(render)
         try:
             while data := await encoder.stdout.read(CHUNK):
-                writer.write(data)
+                writer.write(songs.insert(data) if details else data)
                 await writer.drain()
                 sent += len(data)
                 if render.first_byte_at is None:

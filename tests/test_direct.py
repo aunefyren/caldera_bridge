@@ -35,7 +35,7 @@ from custom_components.caldera_bridge.snapjack.proxy import http_get
 
 from .conftest import KITCHEN, OFFICE
 from .test_dev_probes import TOKEN, FakePlex, SilentSpeaker, tone
-from .test_snapjack import LOOPBACK, wait_for
+from .test_snapjack import LOOPBACK, free_port, wait_for
 
 pytestmark = [
     pytest.mark.usefixtures("enable_custom_integrations"),
@@ -43,15 +43,6 @@ pytestmark = [
         shutil.which("ffmpeg") is None, reason="ffmpeg is not installed"
     ),
 ]
-
-
-def free_ports(count: int) -> list[int]:
-    """Return different free ports, by holding them all before letting go."""
-    sockets = [socket.create_server((LOOPBACK, 0)) for _ in range(count)]
-    ports = [sock.getsockname()[1] for sock in sockets]
-    for sock in sockets:
-        sock.close()
-    return ports
 
 
 class Speakers:
@@ -116,20 +107,19 @@ async def speakers(hass: HomeAssistant, socket_enabled) -> AsyncIterator[Speaker
 @pytest.fixture
 def direct_entry(hass: HomeAssistant, speakers) -> Iterator[MockConfigEntry]:
     """Create an entry that plays directly, on loopback."""
-    stream_port, *ports = free_ports(5)
     identities = {
         eid: {
             "uuid": eid,
             "machine_id": f"caldera-{n}",
-            "mesh_port": ports[2 * n],
-            "companion_port": ports[2 * n + 1],
+            "mesh_port": free_port(),
+            "companion_port": free_port(),
         }
         for n, eid in enumerate((KITCHEN, OFFICE))
     }
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={CONF_MODE: MODE_DIRECT, CONF_IDENTITIES: identities},
-        options={CONF_ROOMS: [KITCHEN, OFFICE], CONF_STREAM_PORT: stream_port},
+        options={CONF_ROOMS: [KITCHEN, OFFICE], CONF_STREAM_PORT: free_port()},
     )
     entry.add_to_hass(hass)
 

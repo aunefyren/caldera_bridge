@@ -14,6 +14,7 @@ import urllib.request
 from .stream import Log, Track
 
 DOWNLOAD_ATTEMPTS = 5
+MAX_COVER_BYTES = 5_000_000
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -147,6 +148,17 @@ class PlexServer:
             self.log("download_short", key=key, size=size, total=total)
         raise OSError(f"got {size} of {total} bytes")
 
+    async def cover(self, thumb: str) -> bytes:
+        """Return a cover as a JPEG of a size that suits a speaker's display."""
+        size = {"width": 600, "height": 600, "minSize": 1, "upscale": 0}
+        query = urlencode({**size, "format": "jpeg", "url": thumb})
+
+        def run() -> bytes:
+            with self._open(f"/photo/:/transcode?{query}") as response:
+                return response.read(MAX_COVER_BYTES)
+
+        return await asyncio.to_thread(run)
+
     def track(self, item: dict[str, Any], folder: str) -> Track:
         async def fetch() -> str:
             full = item
@@ -154,8 +166,16 @@ class PlexServer:
                 full = (await self.get(item["key"]))["Metadata"][0]
             return await self.download(full["Media"][0]["Part"][0]["key"], folder)
 
+        thumbs = (item.get(k) for k in ("thumb", "parentThumb", "grandparentThumb"))
+        thumb = next((t for t in thumbs if t and t.startswith("/")), None)
         return Track(
-            item.get("title", ""), int(item.get("duration") or 0), fetch, meta=item
+            item.get("title", ""),
+            int(item.get("duration") or 0),
+            fetch,
+            meta=item,
+            # The track's own artist, as on a compilation, else the album's.
+            artist=item.get("originalTitle") or item.get("grandparentTitle") or "",
+            fetch_cover=(lambda: self.cover(thumb)) if thumb else None,
         )
 
 

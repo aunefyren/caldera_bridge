@@ -117,6 +117,65 @@ async def test_join_is_gapless(server, tmp_path, suffix, codec) -> None:
     assert max(steps[join - 1000 : join + 1000]) <= steady * 1.5
 
 
+def split_details(data: bytes, interval: int) -> tuple[bytes, list[tuple[int, str]]]:
+    """Take a stream apart as a speaker does: audio, and (position, details)."""
+    audio, found, at = b"", [], 0
+    while at < len(data):
+        audio += data[at : at + interval]
+        at += interval
+        if at < len(data):
+            size = data[at] * 16
+            if size:
+                text = data[at + 1 : at + 1 + size].rstrip(b"\0").decode()
+                found.append((len(audio), text))
+            at += 1 + size
+    return audio, found
+
+
+async def test_song_details(server, tmp_path) -> None:
+    """A speaker that asks gets each song's details where the song starts."""
+    server.fmt = Format(codec="wav")  # so that a position in bytes is one in time
+    path = tone(tmp_path / "a.flac", 3)
+    one, two = local_track(path, 3), local_track(path, 3)
+    one.title, one.artist = "It's '; quoted\n", "Beyonc\u00e9"
+    two.title = "x" * 5000
+    fetched = []
+
+    async def cover() -> bytes:
+        fetched.append(1)
+        return b"jpeg"
+
+    one.fetch_cover = cover
+    target = add(server, [one, two]).url.removeprefix(
+        f"http://{LOOPBACK}:{server.port}"
+    )
+    plain = await http_get(LOOPBACK, server.port, target, {})
+    assert "icy-metaint" not in plain.headers
+    target = add(server, [one, two]).url.removeprefix(
+        f"http://{LOOPBACK}:{server.port}"
+    )
+    response = await http_get(LOOPBACK, server.port, target, {"Icy-MetaData": "1"})
+    audio, found = split_details(response.body, int(response.headers["icy-metaint"]))
+    assert audio == plain.body
+
+    (first, details), (second, long) = found
+    base = f"http://{LOOPBACK}:{server.port}"
+    assert details == (
+        "StreamTitle='Beyonc\u00e9 - It's \u2019; quoted';"
+        f"StreamUrl='{base}/cover/{one.cover_id}.jpg';"
+    )
+    assert long == f"StreamTitle='{'x' * 500}';"
+    assert first == 16000
+    assert abs(second - 3 * RATE * 4) < RATE * 4  # within a second of the song
+
+    for _ in range(2):  # a group's speakers each ask
+        answer = await http_get(LOOPBACK, server.port, f"/cover/{one.cover_id}.jpg", {})
+        assert answer.body == b"jpeg"
+    assert fetched == [1]
+    answer = await http_get(LOOPBACK, server.port, f"/cover/{two.cover_id}.jpg", {})
+    assert answer.status.startswith("404")
+
+
 async def test_aac_is_trimmed_after_a_seek(server, tmp_path) -> None:
     """The end padding is also cut when a track starts part way in."""
     path = tone(tmp_path / "a.m4a", 3, "-c:a", "aac")
@@ -319,6 +378,7 @@ class FakePlex:
                     "ratingKey": str(n),
                     "title": f'Track "{n}" & more',
                     "grandparentTitle": "Artist",
+                    "parentThumb": f"/library/metadata/{n}0/thumb/1",
                     "duration": 20000,
                     "Media": [{"Part": [{"key": f"/library/parts/{n}/file.flac"}]}],
                 }
@@ -606,3 +666,19 @@ async def test_reports_to_plex(probe) -> None:
     count = len(reports())
     await asyncio.sleep(1.2)
     assert len(reports()) == count  # nothing more once it has stopped
+
+
+async def test_cover_from_plex(probe) -> None:
+    """The cover comes through us: the speaker never sees Plex or its token."""
+    await probe.cast()
+    await wait_for(lambda: probe.one.player.state == "playing")
+    track, stream = probe.one.player.track, probe.one.player.stream
+    details = stream.song_details(track)
+    assert f"Artist - {track.title}".encode() in details
+    assert TOKEN.encode() not in details
+    server = probe.one.player.server
+    answer = await http_get(LOOPBACK, server.port, f"/cover/{track.cover_id}.jpg", {})
+    assert answer.body == probe.plex.file
+    asked = next(r for r in probe.plex.requests if "/photo/" in r)
+    assert "thumb%2F1" in asked
+    assert TOKEN not in asked

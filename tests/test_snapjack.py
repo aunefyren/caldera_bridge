@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
+import contextlib
 import ipaddress
 import json
 import socket
@@ -35,11 +36,18 @@ REAL, KITCHEN, OFFICE = (
 )
 
 
+# Below the ports the system picks from, so that nothing else takes one between
+# choosing and opening it; and never the same one twice.
+PORTS = iter(range(20000, 30000))
+
+
 def free_port(kind: int = socket.SOCK_STREAM) -> int:
-    """Return a port that is free right now."""
-    with socket.socket(socket.AF_INET, kind) as sock:
-        sock.bind((LOOPBACK, 0))
-        return sock.getsockname()[1]
+    """Return a free port."""
+    for port in PORTS:
+        with contextlib.suppress(OSError), socket.socket(socket.AF_INET, kind) as sock:
+            sock.bind((LOOPBACK, port))
+            return port
+    raise OSError("no free port")
 
 
 def room_config(name: str, uuid: str) -> RoomConfig:

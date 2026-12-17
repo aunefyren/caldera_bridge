@@ -200,4 +200,5 @@ networking. It reaches the LAN only on a Linux machine.
 
 GPL-3.0. The protocol was worked out from traffic between Plexamp and a Caldera
 node, using the [caldera-snapjack](https://github.com/anatosun/caldera-snapjack)
-notes as a starting point. No code was copied from it or from other projects.
+notes as a starting point, and from looking inside the Caldera Music program to see which
+messages it understands. No code was copied from it or from other projects.

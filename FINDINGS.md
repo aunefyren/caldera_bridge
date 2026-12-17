@@ -607,3 +607,56 @@ Measured by sending tones through the stream, and with the noise used for the ta
 
 Open: whether the 1.8 s from first byte to sound also holds at high sample rates. If it is
 longer there, the switch cuts off the end of the song before it.
+
+## What the Caldera program itself says (2026-12-17)
+Version 1.1.0 (5729b05), x86-64, from the Docker image. Looked at offline and without a token:
+its `--help` and `--prefs`, its readable text, and the functions behind a few open questions
+(Ghidra 12.2, through [rea](https://github.com/morluto/rea) 7.2.0). It has no licence file and no
+licence terms in its text. It does not start without a Plex token, so it was never run as a player.
+
+Everything here was **read from the program** unless marked otherwise. None of it has been seen in
+our own traffic yet. [dev/CALDERA-FEATURES.md](dev/CALDERA-FEATURES.md) compares it with the bridge.
+
+### Mesh messages we did not know
+| Method | `data` | Meaning |
+|---|---|---|
+| `SetSinkEqualizerEnabled` | `sink`, `enabled` | Turn a player's equaliser on or off |
+| `SetSinkEqualizerGain` | `sink`, `gain` | Its preamp, in dB |
+| `SetSinkEqualizerBands` | `sink`, `bands` | Its bands |
+| `SetLatencyCompensation` | `excessLatencyMs` | How much later than others this speaker sounds |
+| `StartCalibration` | `chirpCount`, `intervalMs` | Play chirps, to measure that |
+| `CalibrationPing` | `t1` | Answered with `CalibrationPingResponse`: `t1`, `t2`, `t3`, from the monotonic clock in microseconds. Inferred: compares two clocks, as NTP does |
+
+- `SetSinkVolume` may also name its `sink`. The bridge takes it to be the connection's own room.
+- **Capabilities** are two booleans, `sinkOnly` and `hasEqualizer`. We have only seen `null`.
+  What Plexamp does with them is not known.
+
+### Equaliser
+- Companion routes: `setEqualizerEnabled?enabled=0|1`, `setEqualizerGain?gain=` (dB) and
+  `setEqualizerBands?bands=&filters=`, under `/player/playback/`. The same three exist as
+  `setSinkEqualizer...` with `sink=` for another player in the group.
+- `bands` is a flat list of frequency, gain and Q for each band. `filters` has one whole number for
+  each band: peaking, low shelf or high shelf. Which number is which was not determined.
+- Limits: 1 to 10 bands, 20 Hz to 20 kHz, -12 to +12 dB in steps of 0.5, Q up to 6.
+- In JSON a band has `frequency`, `gain`, `q` and `filter` (`peaking`, `lowshelf`, `highshelf`).
+
+### Xita, the audio between nodes
+- **The port is not negotiated.** Grouped nodes send to and listen on UDP 5000, a constant in the
+  program. 9999 is the default of the separate `--xita-port` receiver. Not explained: Fake Room 2
+  listened on 5000 and got nothing.
+- **The 8-byte clock field is an NTP timestamp**: seconds since 1900, then a 32-bit fraction, from
+  the system's clock. Confirmed with the packet in the caldera-snapjack notes, which gives
+  2026-06-12 11:20:47 UTC, the day those notes were last changed. So nodes need synchronised clocks.
+- A group always gets 44.1 kHz, stereo, 32-bit float, in periods of 1024 frames. The packet with the
+  clock is sent with every tenth period.
+- The receiver buffers 150 ms by default. No encryption was found in the packets' layout.
+
+### Sound, on by default
+- Levelling: each track gets its own gain, to -14 LUFS.
+- SweetFades: an overlap of up to 15 s for each pair of tracks, based on Plex's loudness ramps.
+- Short fades on pause (100 ms), resume (150 ms) and seek (75 ms).
+
+### Other routes on the Companion port
+`/api/prefs` (read and change settings), `/api/prefs/schema`, `/api/prefs/options`,
+`/api/cache/clear`, `/library/levels`, `/system/checkForUpdates`, `/system/updateSoftware`, and
+`/player/visualizer/` with `next`, `previous`, `random`, `setPreset`, `presets` and `state`.

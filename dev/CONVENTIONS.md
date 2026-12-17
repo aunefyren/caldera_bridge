@@ -39,7 +39,15 @@ handled in that brand's integration.
 ## Protocol findings
 
 Caldera's protocol is undocumented. Write what you learn in [FINDINGS.md](../FINDINGS.md), with
-the versions you saw it on. Never log or commit Plex tokens.
+the versions you saw it on. Say whether it was seen in traffic, read from the program or inferred.
+[CALDERA-FEATURES.md](CALDERA-FEATURES.md) lists Caldera's features and which ones we want.
+
+- Never log or commit Plex tokens.
+- Looking inside the program is for learning how to *work with* it: messages, fields, values and
+  timing. Describe those in your own words, and write our own code from that.
+- Never copy code, and never commit the program, decompiled output or raw captures.
+- Don't recreate Caldera's own algorithms, such as SweetFades. Use public methods and Plex's data.
+- Don't get around any protection or licence check.
 
 ## Tests
 

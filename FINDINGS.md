@@ -432,13 +432,38 @@ work without a Caldera node. Conditions:
 
 1. The integration needs ffmpeg and must serve the stream on an address the speakers can
    reach. The probe ran on a PC; CPU use and behaviour on the Home Assistant host are unknown.
-2. Handle what the probe does not: queue changes while playing, shuffle and repeat, and
-   queues larger than the part Plex sends first.
+2. Handle queue changes while playing, shuffle and repeat, and queues larger than the part
+   Plex sends first. **Done in the probe**, see below.
 3. Report playback to the Plex server (`/:/timeline`, on every change and about every 10 s,
    as Caldera Sonos Bridge does). The server only sees whole files being downloaded, the
    next one early, so it cannot tell what was heard; without reports there is no now
-   playing and no play history.
+   playing and no play history. **Done in the probe**, see below.
 4. Keep playing through a Caldera node as an option (decided by the user, 2026-12-17).
 
 Not tested: pauses longer than about a minute, hours of continuous playback, speakers other
 than BluOS, more than two speakers with real music, and a speaker that disappears.
+
+## Closing the playback gaps (2026-12-17, issue #1)
+Live with `dev/player_probe.py --report`, two sessions (12:03-12:11 and 12:16-12:23),
+Office and Bathroom, no Caldera node.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Queue changed while playing | PASS, song not interrupted | user; three `refreshPlayQueue`, 12:04:57-12:05:02 |
+| Shuffle and repeat | PASS | user; `setParameters` with `shuffle` or `repeat` (1 is one, 2 is all) |
+| 250-song playlist | PASS | see below |
+| Two rooms playing different music | PASS | user; Tautulli shows both, with the right account, player and song |
+| Repeat one, to the end of the song | PASS | user; reported once as stopped at 177.6 of 177.8 s |
+| Move playback between phone and rooms | PASS | user; `playMedia` with `offset` and `paused` |
+| Play history | In Tautulli | user; Plex's own history was not checked |
+
+- **Plex's file downloads often break off early** (6 in the second session, at 11-51 % of
+  the file). Python and ffmpeg report no error, so the song just ended early. Why is
+  unknown. Comparing the size and fetching the rest with `Range` completed all of them.
+- **Speakers can already be grouped** when the bridge starts. Casting to a member of a
+  group then plays on its leader. Existing groups are now shown in Plexamp, and casting to
+  a member takes it out of its group first.
+- **A new long queue can arrive in part:** 200 of 250 songs when created, all 250 when read
+  28 s later, whatever `window` asks for. It is now read again until it is complete.
+- A member of a group reports its leader's playback as its own, so its state must not be
+  followed.

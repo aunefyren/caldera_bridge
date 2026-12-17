@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from xml.etree import ElementTree
@@ -91,7 +92,7 @@ async def read_stream(url: str) -> bytes:
 @pytest.fixture
 async def server(socket_enabled) -> AsyncIterator[StreamServer]:
     """Serve streams on a free port."""
-    server = StreamServer(LOOPBACK, 0, lambda *_a, **_k: None)
+    server = StreamServer(LOOPBACK, 0, lambda *_a, **_k: None, tail=0)
     await server.start()
     yield server
     await server.stop()
@@ -163,7 +164,7 @@ async def test_song_details(server, tmp_path) -> None:
     (first, details), (second, long) = found
     base = f"http://{LOOPBACK}:{server.port}"
     assert details == (
-        "StreamTitle='Beyonc\u00e9 - It's \u2019; quoted';"
+        "StreamTitle='It's \u2019; quoted \u2013 Beyonc\u00e9';"
         f"StreamUrl='{base}/cover/{one.cover_id}.jpg';"
     )
     assert long == f"StreamTitle='{'x' * 500}';"
@@ -259,6 +260,41 @@ async def test_reconnect_continues(server, tmp_path) -> None:
         await wait_for(lambda: stream.render.first_byte_at is not None)
         assert player.state == "paused"
         assert abs(player.position()[1] - held) < 100
+    finally:
+        await player.close()
+
+
+async def test_stops_before_the_stream_ends(server, tmp_path) -> None:
+    """The speaker is told to stop while it still has silence of ours to play.
+
+    BluOS starts its own queue as soon as a stream ends.
+    """
+    server.tail = 10
+    (track,) = keep(tone(tmp_path / "a.flac", 2), 2, 1)
+    speaker, open_at_stop = SilentSpeaker(), []
+    player = Player(server, speaker, lambda *_a, **_k: None)
+    real_play, real_stop = speaker.play, speaker.stop
+
+    async def play(url: str) -> None:
+        await real_play(url)
+        speaker.stop = stop
+
+    async def stop() -> None:
+        speaker.stop = real_stop
+        open_at_stop.append(not speaker._task.done())
+        await real_stop()
+
+    speaker.play = play
+    server.ahead = 1  # so that the silence is not all sent at once
+    try:
+        player.load([track])
+        await wait_for(lambda: player.state == "playing")
+        render, started = player.stream.render, time.monotonic()
+        await wait_for(lambda: player.state == "stopped")
+        await player.settle()
+        assert open_at_stop == [True]
+        assert render.music_end == 2 * RATE
+        assert time.monotonic() - started < 4  # not only after the silence
     finally:
         await player.close()
 
@@ -722,7 +758,7 @@ async def test_cover_from_plex(probe) -> None:
     await wait_for(lambda: probe.one.player.state == "playing")
     track, stream = probe.one.player.track, probe.one.player.stream
     details = stream.song_details(track)
-    assert f"Artist - {track.title}".encode() in details
+    assert f"{track.title} \u2013 Artist".encode() in details
     assert TOKEN.encode() not in details
     server = probe.one.player.server
     answer = await http_get(LOOPBACK, server.port, f"/cover/{track.cover_id}.jpg", {})

@@ -150,7 +150,8 @@ class Render:
         # (first frame, track, offset into that track in ms)
         self.marks: list[tuple[int, Track, int]] = []
         self.first_byte_at: float | None = None  # monotonic
-        self.fed = False  # every track has been handed over
+        self.music_end: int | None = None  # frames, once the last track is in
+        self.fed = False  # everything has been handed over, the silence too
         self.closed_at: float | None = None  # monotonic
 
     async def feed(self, encoder: asyncio.StreamWriter) -> None:
@@ -178,8 +179,26 @@ class Render:
             failures = 0 if self.frames > before else failures + 1
             # Asked again: the queue may have changed while this track was sent.
             track, offset_ms = stream.next_track(track), 0
+        self.music_end = self.frames
+        # A speaker whose stream ends goes on to its own queue, if it has one. Keep
+        # it busy until the player has seen the end and told it to stop.
+        silence = bytes(server.fmt.rate // 10 * server.fmt.frame_bytes)
+        for _ in range(round(server.tail * 10)):
+            await self._write(silence, encoder, started)
         self.fed = True
         encoder.close()
+
+    async def _write(
+        self, data: bytes, encoder: asyncio.StreamWriter, started: float
+    ) -> None:
+        """Hand over whole frames, no further ahead than the server allows."""
+        fmt, limit = self.stream.server.fmt, self.stream.server.ahead
+        ahead = self.frames / fmt.rate - (time.monotonic() - started)
+        if ahead > limit:
+            await asyncio.sleep(ahead - limit)
+        encoder.write(data)
+        await encoder.drain()
+        self.frames += len(data) // fmt.frame_bytes
 
     async def _decode(
         self, path: str, offset_ms: int, encoder: asyncio.StreamWriter, started: float
@@ -213,12 +232,7 @@ class Render:
                 data = carry + data
                 whole = len(data) - len(data) % fmt.frame_bytes
                 data, carry = data[:whole], data[whole:]
-                ahead = self.frames / fmt.rate - (time.monotonic() - started)
-                if ahead > server.ahead:
-                    await asyncio.sleep(ahead - server.ahead)
-                encoder.write(data)
-                await encoder.drain()
-                self.frames += len(data) // fmt.frame_bytes
+                await self._write(data, encoder, started)
             code = await proc.wait()
             # ffmpeg also exits with 0 after skipping damaged audio.
             if text := (await errors).decode("utf-8", "replace")[:500] or code:
@@ -266,8 +280,10 @@ class Stream:
             text = " ".join(text.replace("';", "\u2019;").split())
             return text.encode()[:limit].decode("utf-8", "ignore")
 
-        names = (clean(track.artist, 500), clean(track.title, 500))
-        text = f"StreamTitle='{' - '.join(name for name in names if name)}';"
+        # The song first: a BluOS display has room for little more. The long dash
+        # keeps others from reading it as the usual "artist - title".
+        names = (clean(track.title, 500), clean(track.artist, 500))
+        text = f"StreamTitle='{' \u2013 '.join(name for name in names if name)}';"
         if track.fetch_cover is not None:
             self.covers[track.cover_id] = track
             base = f"http://{self.server.ip}:{self.server.port}"
@@ -296,12 +312,12 @@ class Stream:
         return [track for first, track, _ in marks[1:] if first > frame]
 
     def finished(self, elapsed: float) -> bool:
-        """Return whether all the audio has been heard after `elapsed` seconds."""
+        """Return whether all the music has been heard after `elapsed` seconds."""
         render = self.render
         return (
             render is not None
-            and render.fed
-            and elapsed * self.server.fmt.rate >= render.frames
+            and render.music_end is not None
+            and elapsed * self.server.fmt.rate >= render.music_end
         )
 
 
@@ -316,10 +332,12 @@ class StreamServer:
         fmt: Format | None = None,
         ffmpeg: str = "ffmpeg",
         ahead: float = 30.0,
+        tail: float = 10.0,
     ) -> None:
         self.ip, self.port, self.log = ip, port, log
         self.fmt, self.ffmpeg = fmt or Format(), ffmpeg
         self.ahead = ahead  # seconds of audio to send ahead of real time
+        self.tail = tail  # seconds of silence after the last track
         self.streams: dict[str, Stream] = {}
         self._server: asyncio.AbstractServer | None = None
 

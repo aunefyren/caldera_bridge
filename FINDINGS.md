@@ -505,3 +505,11 @@ Apple Music or AirPlay:
 BluOS keeps the stream's connection open when paused and closes it after 120 s (seen twice
 in the probe logs). It also leaves the stream when something else is played on the speaker;
 `/Play` then resumes that instead. The player now starts a new stream if its own was closed.
+
+### Third beta on the C700 (2026-12-17)
+- PASS (user): Plexamp shows as paused after a takeover, play takes the speaker back, also when
+  it was paused first; stop leaves the other music alone; a pause of over two minutes resumes.
+- **When the queue ended, BluOS played its own Apple Music queue for 1-2 s**, until our stop
+  arrived. The stream now ends with 10 s of silence, so the stop comes first.
+- Line 1 of the display has room for two short rows: "Johann Johannsson - ..." hid the song. The
+  song now comes first.

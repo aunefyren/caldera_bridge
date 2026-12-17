@@ -559,13 +559,20 @@ as fast as possible in Docker on a 16-core PC. A Home Assistant host will need m
   song, at 4:27 of 4:37, whether a 176.4 or a 44.1 kHz song came next.
 - Reproduced on loopback: the bridge only fetched ahead what was next when a song was joined.
   A song put there later was downloaded once the current one had been sent, 30 s before its
-  end, and the stream stood still meanwhile. All of the current song had been sent by then, so
-  it seems BluOS stops to buffer when no data comes and some 10 s are left (not confirmed).
+  end, and the stream stood still meanwhile.
 - "Play next" in the last 30 s, when the old next song may have been sent, replaced the stream
   at once. The new one then ran dry if the download took longer than what was left of the song.
 - Now the next song is fetched when the queue changes, and the stream is replaced when it is
   here, or 5 s before the wrong song would start. The short interruption of a new stream
   remains in that case.
+
+### Seventh beta: the stream must not close (2026-12-17)
+- Still buffering at 4:27 of 4:37, with the next song fetched in time. The diagnostics show why:
+  the stream closed at 14:46:21.1, with all of the song and 10 s of silence sent. At 14:46:33.8,
+  with 19 s of that still to play, **BluOS fetched the same stream again**, and buffered.
+- So the 10 s of silence (third beta) kept BluOS from its own queue, but not from this. It must
+  affect every change of format, and the end of a queue, not only "Play next".
+- The silence now goes on until the player has replaced or stopped the stream.
 
 Open: whether the 1.8 s from first byte to sound also holds at high sample rates. If it is
 longer there, the switch cuts off the end of the song before it.

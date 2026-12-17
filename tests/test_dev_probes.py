@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from itertools import pairwise
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -310,7 +311,7 @@ async def test_unreadable_first_track(server, tmp_path) -> None:
 
 async def test_format_change(server, tmp_path) -> None:
     """A new stream starts when the old one has been heard, not when it was sent."""
-    server.original, server.tail = True, 10
+    server.original, server.tail = True, math.inf
     cd, high = tmp_path / "cd.flac", tmp_path / "high.flac"
     one, two = keep(noise(cd, 44100, 16, seconds=2), 2, 2)
     three, four = keep(noise(high, 96000, 24, seconds=2), 2, 2)
@@ -330,6 +331,8 @@ async def test_format_change(server, tmp_path) -> None:
             nonlocal heard
             if player.stream is first:
                 heard = player.elapsed()
+                # A speaker that sees its stream close may fetch it again.
+                assert first.render.closed_at is None
             if player.track is not seen[-1]:
                 seen.append(player.track)
             return player.stream not in (None, first) and player.state == "playing"
@@ -405,9 +408,10 @@ async def test_reconnect_continues(server, tmp_path) -> None:
 async def test_stops_before_the_stream_ends(server, tmp_path) -> None:
     """The speaker is told to stop while it still has silence of ours to play.
 
-    BluOS starts its own queue as soon as a stream ends.
+    BluOS starts its own queue as soon as a stream ends, and before that fetches a
+    closed stream again. All the music is sent at once here, as near a song's end.
     """
-    server.tail = 10
+    server.tail = math.inf
     (track,) = keep(tone(tmp_path / "a.flac", 2), 2, 1)
     speaker, open_at_stop = SilentSpeaker(), []
     player = Player(server, speaker, lambda *_a, **_k: None)
@@ -423,7 +427,6 @@ async def test_stops_before_the_stream_ends(server, tmp_path) -> None:
         await real_stop()
 
     speaker.play = play
-    server.ahead = 1  # so that the silence is not all sent at once
     try:
         player.load([track])
         await wait_for(lambda: player.state == "playing")

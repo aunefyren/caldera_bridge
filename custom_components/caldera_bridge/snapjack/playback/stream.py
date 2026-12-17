@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 import contextlib
 from dataclasses import dataclass, field, replace
 import json
+import math
 import os
 import secrets
 import time
@@ -191,11 +192,14 @@ class Render:
             # Asked again: the queue may have changed while this track was sent.
             track, offset_ms = stream.next_track(track), 0
         self.music_end = self.frames
-        # A speaker whose stream ends goes on to its own queue, if it has one. Keep
-        # it busy until the player has seen the end and told it to stop.
+        # Keep the stream open until the player has seen the end, and replaced or
+        # stopped it. When it closes, BluOS fetches it again with some 20 s left to
+        # play, which interrupts the song, or goes on to its own queue.
         silence = bytes(fmt.rate // 10 * fmt.frame_bytes)
-        for _ in range(round(server.tail * 10)):
+        silent = 0  # tenths of a second
+        while silent < server.tail * 10:
             await self._write(silence, encoder, started)
+            silent += 1
         self.fed = True
         encoder.close()
 
@@ -371,14 +375,14 @@ class StreamServer:
         fmt: Format | None = None,
         ffmpeg: str = "ffmpeg",
         ahead: float = 30.0,
-        tail: float = 10.0,
+        tail: float = math.inf,
         original: bool = False,
     ) -> None:
         self.ip, self.port, self.log = ip, port, log
         self.fmt, self.ffmpeg = fmt or Format(), ffmpeg
         self.original = original  # keep each track's own rate and bits, not fmt's
         self.ahead = ahead  # seconds of audio to send ahead of real time
-        self.tail = tail  # seconds of silence after the last track
+        self.tail = tail  # seconds of silence after the last track; tests end it
         self.streams: dict[str, Stream] = {}
         self._server: asyncio.AbstractServer | None = None
 
@@ -539,7 +543,7 @@ class StreamServer:
                 ip=ip,
                 bytes=sent,
                 seconds=round(render.frames / fmt.rate, 1),
-                complete=render.fed,
+                complete=render.music_end is not None,
             )
 
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from functools import cached_property
 import json
 import os
 import shutil
 import tempfile
+import time
 from typing import Any
 from urllib.parse import quote, urlencode
 import urllib.request
@@ -49,7 +51,11 @@ class PlexServer:
             "X-Plex-Product": "Caldera Bridge",
             "X-Plex-Device-Name": quote(name, safe=" "),  # headers are Latin-1
         }
-        self._opener = urllib.request.build_opener(_NoRedirects)
+
+    @cached_property
+    def _opener(self) -> urllib.request.OpenerDirector:
+        """Made at the first request, in its thread: it reads certificates from disk."""
+        return urllib.request.build_opener(_NoRedirects)
 
     def _open(self, path: str, method: str = "GET", start: int = 0) -> Any:
         if not path.startswith("/"):
@@ -89,10 +95,15 @@ class PlexServer:
 
     async def shuffle(self, queue_id: Any, on: bool) -> None:
         """Let the server reorder the queue, so every Plex app sees the same."""
-        action = "shuffle" if on else "unshuffle"
+        await self._put(f"/playQueues/{queue_id}/{'shuffle' if on else 'unshuffle'}")
 
+    async def move_first(self, queue_id: Any, item_id: Any) -> None:
+        """Move an item to the start of the queue."""
+        await self._put(f"/playQueues/{queue_id}/items/{item_id}/move")
+
+    async def _put(self, path: str) -> None:
         def run() -> None:
-            with self._open(f"/playQueues/{queue_id}/{action}", "PUT") as response:
+            with self._open(path, "PUT") as response:
                 response.read()
 
         await asyncio.to_thread(run)
@@ -141,9 +152,12 @@ class PlexServer:
                     shutil.copyfileobj(response, out)
                     return out.tell(), total
 
+        started = time.monotonic()
         for _ in range(DOWNLOAD_ATTEMPTS):
             size, total = await asyncio.to_thread(run)
             if size >= total:
+                seconds = round(time.monotonic() - started, 1)
+                self.log("downloaded", key=key, size=size, seconds=seconds)
                 return path
             self.log("download_short", key=key, size=size, total=total)
         raise OSError(f"got {size} of {total} bytes")

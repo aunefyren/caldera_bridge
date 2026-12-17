@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from http.client import HTTPException
+from itertools import takewhile
 import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 # Plex may first send only part of a long queue; ask again after these seconds.
 FILL_DELAYS = (3.0, 10.0, 30.0)
 REPORT_INTERVAL = 10.0
+SHUFFLE_ANSWER = 5.0  # seconds after which a shuffle command is answered anyway
 LOOP_MARGIN = 3000  # ms from a track's ends, to tell a repeat from a seek
 
 
@@ -35,6 +37,7 @@ class PlayerRoom(Room):
         self.queue: dict[str, Any] = {}
         self._cast = 0
         self._queue_lock = asyncio.Lock()
+        self._shuffling: asyncio.Task | None = None
         self.reporting = False
         self._report_lock = asyncio.Lock()
         # What the server was last told, and what was last seen playing.
@@ -212,6 +215,10 @@ class PlayerRoom(Room):
             command = path.rsplit("/", 1)[-1]
             if command not in ("setSinksForSource", "setSinkVolume"):
                 self.command(command, query)
+                if query.get("shuffle") and self._shuffling is not None:
+                    # Plexamp seems to read the queue once it has the answer. Before
+                    # the server has shuffled, that would be the old order.
+                    await asyncio.wait({self._shuffling}, timeout=SHUFFLE_ANSWER)
                 await self._write(writer, "200 OK")
                 return True
         return await super()._route(writer, ip, method, path, query, headers, target)
@@ -251,7 +258,8 @@ class PlayerRoom(Room):
         if query.get("repeat") in ("0", "1", "2"):
             self.player.set_repeat(int(query["repeat"]))
         if query.get("shuffle") in ("0", "1"):
-            self._spawn(self._change_queue(shuffle=query["shuffle"] == "1"))
+            change = self._change_queue(shuffle=query["shuffle"] == "1")
+            self._shuffling = self._spawn(change)
         if not {"volume", "repeat", "shuffle"} & set(query):
             self.host.note_unknown("parameters", query=query)
 
@@ -262,6 +270,8 @@ class PlayerRoom(Room):
             if plex is None or not queue:
                 return
             try:
+                if shuffle:
+                    await self._put_first(plex, queue["playQueueID"])
                 if shuffle is not None:
                     await plex.shuffle(queue["playQueueID"], shuffle)
                 size = max(200, len(self.player.tracks))
@@ -275,9 +285,46 @@ class PlayerRoom(Room):
             if cast != self._cast or not tracks:
                 return
             self.queue = queue
-            self.log("queue_changed", items=len(tracks), shuffle=shuffle)
+            self._log_change(tracks, shuffle)
             self.player.update(tracks)
             self.host.changed("queue")
+
+    async def _put_first(self, plex: PlexServer, queue_id: Any) -> None:
+        """Move the current track to the start, so that all the others follow it.
+
+        The server keeps the first track where it is when it shuffles. On the last
+        one, Plexamp would mostly be left with nothing up next.
+        """
+        track = self.player.track
+        if track is None or track is self.player.tracks[0]:
+            return
+        try:
+            await plex.move_first(queue_id, track.meta["playQueueItemID"])
+        except (OSError, HTTPException, KeyError) as err:  # shuffle all the same
+            self.log("move_failed", error=repr(err))
+
+    def _log_change(self, tracks: list[Track], shuffle: bool | None) -> None:
+        """Log how the server changed the queue, and where that leaves our place."""
+        old, current = self.player.tracks, self.player.track
+        selected = self.queue.get("playQueueSelectedItemID")
+        ids = [track.meta.get("playQueueItemID") for track in tracks]
+        known = set(map(id, old))
+        pairs = zip(old, tracks, strict=False)
+        self.log(
+            "queue_changed",
+            items=len(tracks),
+            total=self.queue.get("playQueueTotalCount"),
+            version=self.queue.get("playQueueVersion"),
+            shuffle=shuffle,
+            # Places in the new queue, None if not in it: ours, and the server's.
+            index=tracks.index(current) if current in tracks else None,
+            selected=ids.index(selected) if selected in ids else None,
+            known=sum(id(track) in known for track in tracks),
+            same_start=sum(
+                1 for _ in takewhile(lambda pair: pair[0] is pair[1], pairs)
+            ),
+            before=len(old),
+        )
 
     def _tracks(self, plex: PlexServer, queue: dict[str, Any]) -> list[Track]:
         """Return a queue's tracks, keeping the ones the player already has."""

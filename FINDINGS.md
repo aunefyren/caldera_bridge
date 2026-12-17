@@ -521,3 +521,89 @@ from what other players expect. The stream follows web radio: `icy-name` "Plexam
 "Plexamp", for integrations that read it. In Home Assistant 2026.10.4 DLNA and Cast use it
 for any stream, Sonos only for share links. Fitting one brand's display is for its own
 integration: aunefyren/bluesound_alt#26.
+
+## Original quality (2026-12-17, issue #2)
+What was decided, and what was measured without a speaker:
+
+- A stream has one format. When the next song has another, the stream ends with its usual
+  10 s of silence, and the player starts a new one when the old song has been heard.
+- Everything is sent as 24-bit at its own sample rate (since beta.8), so only a change of
+  sample rate needs a new stream. 16-bit songs fit in 24 bits unchanged, and FLAC takes hardly
+  more room for them (1.40 against 1.37 Mbit/s). Lossy songs have no bit depth of their own.
+- The limit is 192 kHz and 24-bit. Higher rates are halved until they fit (DSD becomes
+  176.4 kHz); rates that players may not know become 44.1 kHz.
+- Nothing is adapted to the speaker: Home Assistant does not tell what one can play. For
+  speakers that cannot play high sample rates there is the CD quality setting, the default.
+
+Lossless 16 and 24-bit files at 44.1, 48, 96 and 192 kHz came out bit for bit identical,
+across a join too (`test_original_is_identical`).
+
+Cost of one stream, as an upper bound: 60 s of loud noise, different in each channel, sent
+as fast as possible in Docker on a 16-core PC. A Home Assistant host will need more CPU.
+
+| Source | CD: one core | CD: Mbit/s | Original: one core | Original: Mbit/s |
+|---|---|---|---|---|
+| 44.1 kHz / 16-bit | 1.0% | 1.4 | 1.2% | 1.4 |
+| 44.1 kHz / 24-bit | 1.1% | 1.4 | 1.4% | 2.1 |
+| 48 kHz / 24-bit | 1.1% | 1.4 | 1.4% | 2.3 |
+| 96 kHz / 24-bit | 1.3% | 1.3 | 2.1% | 4.5 |
+| 192 kHz / 24-bit | 1.9% | 1.3 | 4.9% | 9.0 |
+
+### Fifth beta on the user's speakers (2026-12-17)
+- Works (user), with a definite gap when the format changes. Its length was not measured.
+- A speaker buffered once, about 10 s before a song change. See the sixth beta.
+- Home Assistant warned that certificates were read in its event loop when something was cast.
+  They are now read in the thread of the first request.
+
+### Sixth beta: buffering after "Play next" (2026-12-17)
+- The user could repeat it: after "Play next", the speaker buffered 10 s before the end of the
+  song, at 4:27 of 4:37, whether a 176.4 or a 44.1 kHz song came next.
+- Reproduced on loopback: the bridge only fetched ahead what was next when a song was joined.
+  A song put there later was downloaded once the current one had been sent, 30 s before its
+  end, and the stream stood still meanwhile.
+- "Play next" in the last 30 s, when the old next song may have been sent, replaced the stream
+  at once. The new one then ran dry if the download took longer than what was left of the song.
+- Now the next song is fetched when the queue changes, and the stream is replaced when it is
+  here, or 5 s before the wrong song would start. The short interruption of a new stream
+  remains in that case.
+
+### Seventh beta: the stream must not close (2026-12-17)
+- Still buffering at 4:27 of 4:37, with the next song fetched in time. The diagnostics show why:
+  the stream closed at 14:46:21.1, with all of the song and 10 s of silence sent. At 14:46:33.8,
+  with 19 s of that still to play, **BluOS fetched the same stream again**, and buffered.
+- So the 10 s of silence (third beta) kept BluOS from its own queue, but not from this. It must
+  affect every change of format, and the end of a queue, not only "Play next".
+- The silence now goes on until the player has replaced or stopped the stream. PASS in the
+  eighth beta (user): the buffering is gone.
+
+### Shuffle on the last song (2026-12-17)
+- User: shuffle while the last song of a playlist plays mostly leaves Up Next empty. Turning it
+  off can fill it again, and "Play next" then cleared it.
+- The server does the shuffling. In the one recorded case, on the first of 123 songs, the song
+  stayed first, and the next one had an item ID that was not in the queue before. What the
+  server does on the last song is not known; `queue_changed` in the log now tells.
+- In Plexamp itself, shuffle on the last song fills the queue with the rest of the playlist (user).
+  So the bridge now moves the current song to the start of the queue before it asks for a shuffle:
+  `PUT /playQueues/<queue>/items/<item>/move`, as python-plexapi does it.
+- Ninth beta (user, screenshots): on the second to last of the playlist, shuffle on left the old Up
+  Next, and shuffle off then showed a long list. So **Plexamp shows the queue one step late**. The
+  bridge answered `setParameters` at once and shuffled after that (160 ms in the probe log), so
+  Plexamp probably read the queue too early. It is now answered when the server is done.
+- That may explain "Play next" too: it makes Plexamp read the queue again, and after shuffle off
+  on the last song nothing follows it.
+- PASS in the tenth beta (user): Up Next is right after shuffle on and off, and "Play next".
+
+### High quality: one format for all (2026-12-17)
+Asked for by the user, as their playlists mix sample rates: everything as 96 kHz, 24-bit, in one
+stream. 96 and not 192 kHz, since more speakers can play it and it takes half the data.
+
+Measured by sending tones through the stream, and with the noise used for the table above:
+
+- No samples are added or lost. Treble is unchanged up to 19 kHz, and 0.5 dB down at 20 kHz.
+- Each song is converted on its own, which leaves a trace at a join: 0.1 ms, 2% of the level of
+  a 440 Hz tone. CD quality does the same to 48 kHz songs, at 0.3%. Songs that already have the
+  stream's sample rate have none. Whether it can be heard in music has not been tested.
+- 1.7-2.3% of one core and 3.7-4.5 Mbit/s at most, whatever the source.
+
+Open: whether the 1.8 s from first byte to sound also holds at high sample rates. If it is
+longer there, the switch cuts off the end of the song before it.

@@ -11,13 +11,17 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from itertools import pairwise
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import parse_qsl, urlencode, urlsplit
+import urllib.request
 from xml.etree import ElementTree
 
 import pytest
@@ -33,12 +37,15 @@ from snapjack.playback import (
     REPEAT_ONE,
     Format,
     Player,
+    PlexServer,
     Stream,
     StreamServer,
     Track,
     player as playback_player,
     room as playback_room,
+    stream as playback_stream,
 )
+from snapjack.playback.stream import sent_rate
 from snapjack.proxy import http_get
 from speakers import HomeAssistantSpeaker, SilentSpeaker
 
@@ -211,6 +218,186 @@ async def test_stream_ids(server, tmp_path) -> None:
     assert response.status.startswith("404")
 
 
+def noise(path: Path, rate: int, bits: int, *codec: str, seconds: int = 1) -> Path:
+    """Write noise that uses every bit of the format and differs between channels."""
+    sample = "s16" if bits == 16 else "s32"
+    left, right = (f"anoisesrc=r={rate}:d={seconds}:a=0.5:seed={n}" for n in (1, 2))
+    source = f"{left}[l];{right}[r];[l][r]amerge,aformat=sample_fmts={sample}"
+    depth = ["-bits_per_raw_sample", str(bits)] if path.suffix == ".flac" else []
+    ffmpeg("-f", "lavfi", "-i", source, "-ac", "2", *depth, *codec, str(path))
+    return path
+
+
+def decoded(source: str, data: bytes | None = None) -> bytes:
+    """Return the samples of a file, or of data if the source is "-"."""
+    return ffmpeg("-i", source, "-f", "s32le", "-", data=data)
+
+
+def stream_format(data: bytes) -> tuple[int, int]:
+    """Return the sample rate and bit depth a FLAC stream says it has."""
+    assert data[:4] == b"fLaC"
+    info = int.from_bytes(data[18:26], "big")  # 20 bits rate, 3 channels, 5 depth
+    return info >> 44, (info >> 36 & 31) + 1
+
+
+@pytest.mark.parametrize("bits", [16, 24])
+@pytest.mark.parametrize("rate", [44100, 48000, 96000, 192000])
+async def test_original_is_identical(server, tmp_path, rate, bits) -> None:
+    """With original quality, lossless audio arrives bit for bit and gapless."""
+    server.original = True
+    path = noise(tmp_path / "a.flac", rate, bits)
+    stream = add(server, [local_track(path, 1), local_track(path, 1)])
+    flac = await read_stream(stream.url)
+    assert stream_format(flac) == (rate, 24)
+    expected = decoded(str(path))
+    if bits == 24:  # the test is only worth something if the low bits are used
+        assert any(expected[1::4])
+    assert decoded("-", flac) == expected * 2
+
+
+@pytest.mark.parametrize(
+    ("name", "rate", "bits", "codec", "sent"),
+    [
+        ("a.wav", 96000, 24, ["-c:a", "pcm_s24le"], (96000, 24)),
+        ("a.m4a", 48000, 24, ["-c:a", "alac", "-sample_fmt", "s32p"], (48000, 24)),
+        ("a.m4a", 44100, 16, ["-c:a", "alac"], (44100, 24)),
+        ("a.mp3", 48000, 16, ["-c:a", "libmp3lame"], (48000, 24)),
+        ("a.m4a", 44100, 16, ["-c:a", "aac"], (44100, 24)),
+        ("a.wav", 384000, 24, ["-c:a", "pcm_s24le"], (192000, 24)),
+        ("a.wav", 22050, 16, ["-c:a", "pcm_s16le"], (44100, 24)),
+    ],
+)
+async def test_original_format(server, tmp_path, name, rate, bits, codec, sent) -> None:
+    """Each kind of file is sent in its own format, within what players support."""
+    server.original = True
+    path = noise(tmp_path / name, rate, bits, *codec)
+    flac = await read_stream(add(server, [local_track(path, 1)]).url)
+    assert stream_format(flac) == sent
+
+
+def test_dsd_format() -> None:
+    """DSD, which ffmpeg cannot write, becomes the highest rate of its family."""
+    assert (sent_rate(352800), sent_rate(705600)) == (176400, 176400)
+
+
+async def test_original_joins_bit_depths(server, tmp_path) -> None:
+    """16 and 24 bits at one sample rate share a stream, both unchanged."""
+    server.original = True
+    paths = [noise(tmp_path / f"{bits}.flac", 48000, bits) for bits in (16, 24, 16)]
+    stream = add(server, [local_track(path, 1) for path in paths])
+    flac = await read_stream(stream.url)
+    assert decoded("-", flac) == b"".join(decoded(str(path)) for path in paths)
+
+
+async def test_high_quality(server, tmp_path) -> None:
+    """Every rate becomes 96 kHz in one stream, with no gap or loss of treble."""
+    server.fmt = Format(96000, 24)
+    path = tone(tmp_path / "a.flac", 2)
+    stream = add(server, [local_track(path, 2), local_track(path, 2)])
+    flac = await read_stream(stream.url)
+    assert stream_format(flac) == (96000, 24)
+    pcm = array.array("i", ffmpeg("-i", "-", "-f", "s32le", "-ac", "1", "-", data=flac))
+    assert len(pcm) == 4 * 96000
+    join = stream.render.marks[1][0]
+    steps = [abs(b - a) for a, b in pairwise(pcm)]
+    # Each track is converted on its own, which leaves a trace of some 0.1 ms.
+    steady, near = max(steps[48000:96000]), slice(join - 20, join + 20)
+    assert max(steps[near]) - steady <= max(pcm) * 0.03
+    steps[near] = []
+    assert max(steps[join - 1000 : join + 1000]) <= steady * 1.01
+
+    def loudness(source: str, data: bytes | None = None) -> float:
+        raw = ffmpeg("-i", source, "-f", "f32le", "-ac", "1", "-", data=data)
+        samples = array.array("f", raw)[4000:-4000]
+        return (sum(sample**2 for sample in samples) / len(samples)) ** 0.5
+
+    for hertz in (1000, 18000):
+        treble = tmp_path / f"{hertz}.flac"
+        source = f"sine=frequency={hertz}:sample_rate={RATE}:duration=1"
+        ffmpeg("-f", "lavfi", "-i", source, "-ac", "2", str(treble))
+        flac = await read_stream(add(server, [local_track(treble, 1)]).url)
+        assert loudness("-", flac) == pytest.approx(loudness(str(treble)), rel=0.02)
+
+    tracks = [
+        local_track(noise(tmp_path / f"{rate}.flac", rate, 24), 1)
+        for rate in (44100, 48000, 176400)
+    ]
+    stream = add(server, tracks)
+    await read_stream(stream.url)
+    assert stream.render.frames == 3 * 96000
+
+
+async def test_cd_quality_joins_every_format(server, tmp_path) -> None:
+    """Without original quality, one stream carries every format."""
+    tracks = [
+        local_track(noise(tmp_path / "a.flac", 96000, 24), 1),
+        local_track(noise(tmp_path / "b.flac", 48000, 16), 1),
+    ]
+    stream = add(server, tracks)
+    assert stream_format(await read_stream(stream.url)) == (RATE, 16)
+    assert stream.render.frames == 2 * RATE
+
+
+async def test_unreadable_first_track(server, tmp_path) -> None:
+    """The format comes from the first track that can be played."""
+    server.original = True
+    bad = tmp_path / "bad.flac"
+    bad.write_bytes(b"not audio")
+
+    async def broken() -> str:
+        raise OSError("gone")
+
+    good = local_track(noise(tmp_path / "a.flac", 96000, 24), 1)
+    tracks = [Track("broken", 1000, broken), local_track(bad, 1), good]
+    stream = add(server, tracks)
+    assert stream_format(await read_stream(stream.url)) == (96000, 24)
+    assert stream.render.frames == 96000
+    assert stream.position(0.5) == (good, 500)
+
+
+async def test_format_change(server, tmp_path) -> None:
+    """A new stream starts when the old one has been heard, not when it was sent."""
+    server.original, server.tail = True, math.inf
+    cd, high = tmp_path / "cd.flac", tmp_path / "high.flac"
+    one, two = keep(noise(cd, 44100, 16, seconds=2), 2, 2)
+    three, four = keep(noise(high, 96000, 24, seconds=2), 2, 2)
+    speaker, events = SilentSpeaker(), []
+    player = Player(server, speaker, lambda kind, **_k: events.append(kind))
+    try:
+        player.load([one, two, three, four])
+        await wait_for(lambda: player.state == "playing")
+        first = player.stream
+        await wait_for(lambda: first.render.music_end is not None)
+        assert first.render.music_end == 4 * 44100
+        assert player.track is one  # all of it was sent ahead
+        seen = [one]
+        heard = 0.0
+
+        def followed() -> bool:
+            nonlocal heard
+            if player.stream is first:
+                heard = player.elapsed()
+                # A speaker that sees its stream close may fetch it again.
+                assert first.render.closed_at is None
+            if player.track is not seen[-1]:
+                seen.append(player.track)
+            return player.stream not in (None, first) and player.state == "playing"
+
+        await wait_for(followed)
+        assert heard >= 3.9
+        assert seen == [one, two, three]
+        second = player.stream
+        assert (second.fmt.rate, second.fmt.bits) == (96000, 24)
+        assert "stop_accepted" not in events  # the speaker went straight over
+        player.seek(1000)
+        await wait_for(lambda: player.stream not in (None, second))
+        await wait_for(lambda: player.track is four)
+        assert player.stream.fmt == second.fmt
+        await wait_for(lambda: player.state == "stopped")
+    finally:
+        await player.close()
+
+
 async def test_replacing_a_stalled_stream(server, tmp_path) -> None:
     """A stream whose speaker stopped reading can be replaced at once."""
     server.fmt, server.ahead = Format(codec="wav"), 1000
@@ -267,9 +454,10 @@ async def test_reconnect_continues(server, tmp_path) -> None:
 async def test_stops_before_the_stream_ends(server, tmp_path) -> None:
     """The speaker is told to stop while it still has silence of ours to play.
 
-    BluOS starts its own queue as soon as a stream ends.
+    BluOS starts its own queue as soon as a stream ends, and before that fetches a
+    closed stream again. All the music is sent at once here, as near a song's end.
     """
-    server.tail = 10
+    server.tail = math.inf
     (track,) = keep(tone(tmp_path / "a.flac", 2), 2, 1)
     speaker, open_at_stop = SilentSpeaker(), []
     player = Player(server, speaker, lambda *_a, **_k: None)
@@ -285,7 +473,6 @@ async def test_stops_before_the_stream_ends(server, tmp_path) -> None:
         await real_stop()
 
     speaker.play = play
-    server.ahead = 1  # so that the silence is not all sent at once
     try:
         player.load([track])
         await wait_for(lambda: player.state == "playing")
@@ -432,6 +619,69 @@ async def test_queue_changes(server, tmp_path) -> None:
         await player.close()
 
 
+def slow(track: Track) -> asyncio.Event:
+    """Make a track's download wait for the returned event."""
+    fetch, ready = track.fetch, asyncio.Event()
+
+    async def wait() -> str:
+        await ready.wait()
+        return await fetch()
+
+    track.fetch = wait
+    return ready
+
+
+async def test_play_next_is_fetched_at_once(server, tmp_path) -> None:
+    """A new next track is here before its turn, so the stream never waits for it."""
+    server.ahead = 2
+    one, two, three = keep(tone(tmp_path / "a.flac", 20), 20, 3)
+    player = Player(server, SilentSpeaker(), lambda *_a, **_k: None)
+    try:
+        player.load([one, two])
+        await wait_for(lambda: player.state == "playing")
+        stream = player.stream
+        player.update([one, three, two])  # nothing after "one" is sent yet
+        assert three._task is not None
+        await wait_for(three._task.done)
+        assert player.stream is stream
+    finally:
+        await player.close()
+
+
+async def test_late_play_next(server, tmp_path) -> None:
+    """A stream with a wrong track plays on until the right one is here."""
+    one, two, three, four = keep(tone(tmp_path / "a.flac", 20), 20, 4)
+    ready, never = slow(three), slow(four)
+    player = Player(server, SilentSpeaker(), lambda *_a, **_k: None)
+    try:
+        player.load([one, two])
+        await wait_for(lambda: player.state == "playing")
+        stream = player.stream
+        await wait_for(lambda: stream.upcoming(player.elapsed()) == [two])
+        player.update([one, three, two])
+        await asyncio.sleep(1.2)  # two rounds of the watcher
+        assert player.stream is stream
+        before = player.position()[1]
+        ready.set()
+        await wait_for(lambda: player.stream not in (None, stream))
+        assert player.track is one
+        assert player.position()[1] >= before
+
+        # A download that takes too long is not waited for: "three" must not play.
+        stream = player.stream
+        player.seek(14000)
+        await wait_for(lambda: player.stream not in (None, stream))
+        stream = player.stream
+        await wait_for(lambda: stream.upcoming(player.elapsed()) == [three])
+        player.update([one, four])
+        assert player.stream is stream
+        await wait_for(lambda: player.stream not in (None, stream))
+        assert player.track is one
+    finally:
+        never.set()
+        await player.close()
+
+
 @dataclass
 class FakePlex:
     """A Plex server with one play queue, answering like the real one."""
@@ -440,6 +690,8 @@ class FakePlex:
     port: int = 0
     order: list[int] = field(default_factory=lambda: [1, 2, 3])
     shuffled: bool = False
+    can_move: bool = True
+    put_delay: float = 0.0  # seconds it takes to change the queue
     window: int = 50  # what it sends of a long queue when not asked for more
     caps: list[int] = field(default_factory=list)  # limits for the next answers
     cuts: int = 0  # how many file downloads to break off half way
@@ -481,11 +733,20 @@ class FakePlex:
         )
         self.tokens.add(headers.get("x-plex-token"))
         body, status = b"", "200 OK"
+        if method == "PUT":
+            await asyncio.sleep(self.put_delay)
         if url.path == "/:/timeline":
             self.reports.append(query)
-        elif method == "PUT":
+        elif method == "PUT" and url.path.endswith("/move"):
+            if self.can_move:
+                item = int(url.path.split("/")[-2]) - 500
+                self.order = [item, *(n for n in self.order if n != item)]
+            else:
+                status = "404 Not Found"
+        elif method == "PUT":  # the first one stays when the others are shuffled
             self.shuffled = url.path.endswith("/shuffle")
-            self.order = [3, 2, 1] if self.shuffled else [1, 2, 3]
+            first, *others = self.order
+            self.order = [first, *others[::-1]] if self.shuffled else [1, 2, 3]
         elif url.path.startswith("/playQueues"):
             cap = self.caps.pop(0) if self.caps else 1000
             queue = self.queue(min(cap, int(query.get("window", self.window))))
@@ -654,9 +915,12 @@ async def test_shuffle_repeat_and_refresh(probe) -> None:
     await wait_for(lambda: player.state == "playing")
     current = player.track
     await probe.send("setParameters", shuffle="1")
-    await wait_for(lambda: probe.queue_ids() == [503, 502, 501])
+    await wait_for(lambda: probe.queue_ids() == [502, 503, 501])
     assert player.track is current
     assert (await probe.timeline()).get("shuffle") == "1"
+    (change,) = [r for r in probe.logged if r["kind"] == "queue_changed"]
+    places = ("index", "selected", "known", "same_start", "before")
+    assert [change[name] for name in places] == [0, 0, 3, 0, 3]
     await probe.send("setParameters", shuffle="0", repeat="2")
     await wait_for(lambda: probe.queue_ids() == [501, 502, 503])
     timeline = await probe.timeline()
@@ -667,6 +931,47 @@ async def test_shuffle_repeat_and_refresh(probe) -> None:
     await wait_for(lambda: probe.queue_ids() == [501, 502, 504, 503])
     assert player.track is current
     assert not any("failed" in record["kind"] for record in probe.logged)
+
+
+async def test_shuffle_on_the_last_track(probe) -> None:
+    """The others follow the last track, as when shuffling in Plexamp itself."""
+    player = probe.one.player
+    await probe.cast()
+    await wait_for(lambda: player.state == "playing")
+    await probe.send("skipTo", playQueueItemID="503")
+    await wait_for(lambda: player.state == "playing" and player.position()[0] == 2)
+    current, stream = player.track, player.stream
+    await probe.send("setParameters", shuffle="1")
+    await wait_for(lambda: probe.queue_ids() == [503, 502, 501])
+    assert (player.track, player.stream) == (current, stream)  # not interrupted
+    assert player.next_after(current) is player.tracks[1]
+
+    await probe.send("setParameters", shuffle="0")
+    await wait_for(lambda: probe.queue_ids() == [501, 502, 503])
+    probe.plex.can_move = False  # then it shuffles without
+    await probe.send("setParameters", shuffle="1")
+    await wait_for(lambda: probe.queue_ids() == [501, 503, 502])
+    assert any(record["kind"] == "move_failed" for record in probe.logged)
+
+
+async def test_shuffle_is_answered_when_done(probe, monkeypatch) -> None:
+    """Plexamp reads the queue after the answer, so it must be the new one by then."""
+    await probe.cast()
+    await wait_for(lambda: probe.one.player.state == "playing")
+    probe.plex.put_delay = 0.3
+    await probe.send("setParameters", shuffle="1")
+    assert probe.plex.order == [2, 3, 1]
+    assert probe.queue_ids() == [502, 503, 501]
+    assert (await probe.timeline()).get("shuffle") == "1"
+    await probe.send("setParameters", shuffle="0")
+    assert probe.plex.order == [1, 2, 3]
+    assert probe.queue_ids() == [501, 502, 503]
+
+    # A server that takes too long does not leave Plexamp without an answer.
+    monkeypatch.setattr(playback_room, "SHUFFLE_ANSWER", 0.1)
+    await probe.send("setParameters", shuffle="1")
+    assert probe.queue_ids() == [501, 502, 503]
+    await wait_for(lambda: probe.queue_ids() == [502, 503, 501])
 
 
 async def test_long_queue(probe) -> None:
@@ -684,6 +989,35 @@ async def test_queue_that_fills_up_later(probe, monkeypatch) -> None:
     await probe.cast()
     await wait_for(lambda: len(probe.one.player.tracks) == 80)
     await wait_for(lambda: len(probe.one.player.tracks) == 120)
+
+
+async def test_certificates_are_read_in_a_thread(probe) -> None:
+    """Home Assistant warns when its event loop waits for the disk."""
+    threads, build = [], urllib.request.build_opener
+
+    def build_opener(*handlers):
+        threads.append(threading.get_ident())
+        return build(*handlers)
+
+    query = {"address": LOOPBACK, "port": str(probe.plex.port), "token": TOKEN}
+    with patch("urllib.request.build_opener", build_opener):
+        plex = PlexServer(query, "id", "Room", lambda *_a, **_k: None)
+        await plex.read_queue(1, 200)
+    assert len(threads) == 1
+    assert threads[0] != threading.get_ident()
+
+
+async def test_stream_behind(server, tmp_path) -> None:
+    """It is logged when a speaker's audio is running out, once each time."""
+    events = []
+    server.log = lambda kind, **fields: events.append((kind, fields))
+    stream = add(server, [local_track(tone(tmp_path / "a.flac", 1), 1)])
+    render = playback_stream.Render(stream, LOOPBACK)
+    encoder = SimpleNamespace(write=lambda _data: None, drain=lambda: asyncio.sleep(0))
+    for ahead in (5, 25, 8, 6, 25, 9):  # the first is only the start
+        render.frames = ahead * RATE
+        await render._write(b"", encoder, time.monotonic())
+    assert [fields["ahead"] for _kind, fields in events] == [8.0, 9.0]
 
 
 async def test_cut_download_is_completed(probe) -> None:

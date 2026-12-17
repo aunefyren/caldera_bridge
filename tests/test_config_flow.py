@@ -17,11 +17,14 @@ from custom_components.caldera_bridge.const import (
     CONF_MODE,
     CONF_NODE_NAME,
     CONF_NODE_UUID,
+    CONF_QUALITY,
     CONF_ROOMS,
     CONF_STREAM_PORT,
     DOMAIN,
     MODE_DIRECT,
     MODE_NODE,
+    QUALITY_CD,
+    QUALITY_ORIGINAL,
 )
 
 from .conftest import ANCHOR, KITCHEN, NODE_UUID, OFFICE
@@ -147,14 +150,29 @@ async def test_direct_flow(hass: HomeAssistant) -> None:
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"] == {CONF_MODE: MODE_DIRECT, CONF_IDENTITIES: {}}
-    assert result["options"] == {CONF_ROOMS: [KITCHEN], CONF_STREAM_PORT: 8099}
+    assert result["options"] == {
+        CONF_ROOMS: [KITCHEN],
+        CONF_QUALITY: QUALITY_CD,
+        CONF_STREAM_PORT: 8099,
+    }
+    entry = result["result"]
 
-    result = await hass.config_entries.options.async_init(result["result"].entry_id)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["step_id"] == "direct"
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {CONF_ROOMS: [], CONF_STREAM_PORT: 8099}
     )
     assert result["errors"] == {CONF_ROOMS: "no_rooms"}
+    changed = {
+        CONF_ROOMS: [KITCHEN],
+        CONF_QUALITY: QUALITY_ORIGINAL,
+        CONF_STREAM_PORT: 8099,
+    }
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], changed
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == changed
 
 
 async def test_switching_keeps_identities(
@@ -180,4 +198,8 @@ async def test_switching_keeps_identities(
         await hass.async_block_till_done()
     assert result["reason"] == "reconfigure_successful"
     assert entry.data == {CONF_MODE: MODE_DIRECT, CONF_IDENTITIES: identities}
-    assert entry.options == {CONF_ROOMS: [KITCHEN], CONF_STREAM_PORT: 8099}
+    assert entry.options == {
+        CONF_ROOMS: [KITCHEN],
+        CONF_QUALITY: QUALITY_CD,
+        CONF_STREAM_PORT: 8099,
+    }

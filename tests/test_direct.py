@@ -21,16 +21,20 @@ from custom_components.caldera_bridge.bridge import Bridge
 from custom_components.caldera_bridge.const import (
     CONF_IDENTITIES,
     CONF_MODE,
+    CONF_QUALITY,
     CONF_ROOMS,
     CONF_STREAM_PORT,
     DOMAIN,
     MODE_DIRECT,
+    QUALITY_HIGH,
+    QUALITY_ORIGINAL,
 )
 from custom_components.caldera_bridge.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.caldera_bridge.direct import DirectBridge
 from custom_components.caldera_bridge.snapjack import MeshHost
+from custom_components.caldera_bridge.snapjack.playback import Format
 from custom_components.caldera_bridge.snapjack.proxy import http_get
 
 from .conftest import KITCHEN, OFFICE
@@ -200,6 +204,23 @@ async def test_cast(hass: HomeAssistant, bridge, speakers, plex) -> None:
     diagnostics = await async_get_config_entry_diagnostics(hass, bridge.entry)
     assert diagnostics["bridge"]["rooms"][KITCHEN]["tracks"] == 3
     assert TOKEN not in str(diagnostics)
+
+
+async def test_quality(hass: HomeAssistant, direct_entry) -> None:
+    """CD quality is used unless another is chosen; older entries have no choice."""
+    assert await hass.config_entries.async_setup(direct_entry.entry_id)
+    server = direct_entry.runtime_data.server
+    assert (server.fmt, server.original) == (Format(44100, 16), False)
+    for quality, fmt, original in (
+        (QUALITY_HIGH, Format(96000, 24), False),
+        (QUALITY_ORIGINAL, Format(44100, 16), True),
+    ):
+        options = {**direct_entry.options, CONF_QUALITY: quality}
+        hass.config_entries.async_update_entry(direct_entry, options=options)
+        await hass.async_block_till_done()
+        server = direct_entry.runtime_data.server
+        assert (server.fmt, server.original) == (fmt, original)
+    assert await hass.config_entries.async_unload(direct_entry.entry_id)
 
 
 async def test_stream_port_in_use(hass: HomeAssistant, direct_entry, tmp_path) -> None:

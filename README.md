@@ -12,9 +12,24 @@ play to and to group. It works in one of two ways, which you choose during setup
 ## Playing directly
 
 The bridge joins the songs of the queue into one continuous stream, so there are no gaps
-between them, and Home Assistant tells the speaker to play it. Everything is converted to
-44.1 kHz, 16-bit FLAC. The speakers never see your Plex token. What you play is reported
-to the Plex server, as from any other player.
+between them, and Home Assistant tells the speaker to play it. The speakers never see your
+Plex token. What you play is reported to the Plex server, as from any other player.
+
+The audio is sent as FLAC, in one of three qualities:
+
+| Setting | Sent as | Gaps |
+|---|---|---|
+| **CD quality** (default) | 44.1 kHz, 16-bit, whatever the song is | Never |
+| **High quality** | 96 kHz, 24-bit, whatever the song is | Never |
+| **Original quality** | The song's own sample rate, up to 192 kHz, as 24-bit | About 2 seconds when the sample rate changes from one song to the next |
+
+High quality suits playlists that mix CD-quality and high-resolution songs. It does not make
+a song better than its file, and uses more of your network than CD quality. With original
+quality, lossless stereo songs of up to 24 bits reach the speaker unchanged: 16-bit songs fit
+in 24 bits as they are. Most albums have one sample rate throughout, and play without gaps.
+Rates above 192 kHz, and DSD, are converted down; unusual ones below it become 44.1 kHz.
+
+Choose high or original quality only if all your speakers can play those sample rates.
 
 To the speaker it is one long stream, like a web radio station called Plexamp. The artist,
 title and cover of each song are sent the way web radio does, for speakers that can show
@@ -85,7 +100,7 @@ By hand: copy `custom_components/caldera_bridge` into your Home Assistant
    **anchor speaker** that plays its audio, and the **speakers to offer in Plexamp**.
 3. Restart Plexamp. It only groups players it has seen since it started.
 
-Change the speakers later under **Configure**, and the way to play under
+Change the speakers and the quality later under **Configure**, and the way to play under
 **Reconfigure**. Each speaker keeps its
 identity and ports, so Plexamp knows it after a restart.
 

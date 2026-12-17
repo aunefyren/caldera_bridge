@@ -69,6 +69,11 @@ def add_stream_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--rate", type=int, default=44100)
     ap.add_argument("--bits", type=int, choices=[16, 24], default=16)
     ap.add_argument(
+        "--original",
+        action="store_true",
+        help="keep each file's own rate, in 24 bits, instead of --rate and --bits",
+    )
+    ap.add_argument(
         "--ahead", type=float, default=30.0, help="seconds sent ahead of real time"
     )
     ap.add_argument(
@@ -105,6 +110,7 @@ def make_server(args: argparse.Namespace, log: Any) -> StreamServer:
         fmt=Format(args.rate, args.bits, args.codec),
         ffmpeg=args.ffmpeg,
         ahead=args.ahead,
+        original=args.original,
     )
 
 

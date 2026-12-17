@@ -683,5 +683,5 @@ class MeshHost:
             ],
             "groups": self.groups,
             "unknown": list(self.unknown),
-            "recent_events": list(self.events)[-50:],
+            "recent_events": list(self.events),
         }

@@ -22,10 +22,12 @@
         "description": "Every speaker you choose shows up in Plexamp as a player that you can cast to and group with the others.",
         "data": {
           "rooms": "Speakers to offer in Plexamp",
+          "quality": "Sound quality",
           "stream_port": "Stream port"
         },
         "data_description": {
           "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
+          "quality": "CD quality converts everything to 44.1 kHz, 16-bit, and works with most speakers. High quality converts everything to 96 kHz, 24-bit. Neither has gaps. Original quality keeps the sample rate of each song, up to 192 kHz, with a gap of about 2 seconds when it changes from one song to the next. All the speakers must support the sample rates used.",
           "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
         }
       },
@@ -78,10 +80,12 @@
         "title": "Choose the speakers",
         "data": {
           "rooms": "Speakers to offer in Plexamp",
+          "quality": "Sound quality",
           "stream_port": "Stream port"
         },
         "data_description": {
           "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
+          "quality": "CD quality converts everything to 44.1 kHz, 16-bit, and works with most speakers. High quality converts everything to 96 kHz, 24-bit. Neither has gaps. Original quality keeps the sample rate of each song, up to 192 kHz, with a gap of about 2 seconds when it changes from one song to the next. All the speakers must support the sample rates used.",
           "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
         }
       }
@@ -91,6 +95,15 @@
       "anchor_in_rooms": "The anchor speaker cannot also be offered as a room.",
       "no_rooms": "Choose at least one speaker.",
       "cannot_play": "One of these speakers cannot play audio from a web address."
+    }
+  },
+  "selector": {
+    "quality": {
+      "options": {
+        "cd": "CD quality",
+        "high": "High quality",
+        "original": "Original quality"
+      }
     }
   }
 }

@@ -27,6 +27,7 @@ from .const import (
     CONF_MODE,
     CONF_NODE_NAME,
     CONF_NODE_UUID,
+    CONF_QUALITY,
     CONF_ROOMS,
     CONF_STREAM_PORT,
     DEFAULT_STREAM_PORT,
@@ -34,6 +35,9 @@ from .const import (
     DOMAIN,
     MODE_DIRECT,
     MODE_NODE,
+    QUALITY_CD,
+    QUALITY_HIGH,
+    QUALITY_ORIGINAL,
 )
 from .snapjack import discover
 
@@ -85,6 +89,13 @@ def direct_schema() -> vol.Schema:
         {
             vol.Required(CONF_ROOMS): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain=MEDIA_PLAYER_DOMAIN, multiple=True)
+            ),
+            vol.Required(CONF_QUALITY, default=QUALITY_CD): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[QUALITY_CD, QUALITY_HIGH, QUALITY_ORIGINAL],
+                    mode=selector.SelectSelectorMode.LIST,
+                    translation_key=CONF_QUALITY,
+                )
             ),
             vol.Required(CONF_STREAM_PORT, default=DEFAULT_STREAM_PORT): vol.All(
                 selector.NumberSelector(

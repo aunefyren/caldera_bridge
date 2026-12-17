@@ -157,14 +157,14 @@ async def test_song_details(server, tmp_path) -> None:
         f"http://{LOOPBACK}:{server.port}"
     )
     response = await http_get(LOOPBACK, server.port, target, {"Icy-MetaData": "1"})
-    assert "icy-name" not in response.headers
+    assert response.headers["icy-name"] == "Plexamp"
     audio, found = split_details(response.body, int(response.headers["icy-metaint"]))
     assert audio == plain.body
 
     (first, details), (second, long) = found
     base = f"http://{LOOPBACK}:{server.port}"
     assert details == (
-        "StreamTitle='It's \u2019; quoted \u2013 Beyonc\u00e9';"
+        "StreamTitle='Beyonc\u00e9 - It's \u2019; quoted';"
         f"StreamUrl='{base}/cover/{one.cover_id}.jpg';"
     )
     assert long == f"StreamTitle='{'x' * 500}';"
@@ -758,7 +758,7 @@ async def test_cover_from_plex(probe) -> None:
     await wait_for(lambda: probe.one.player.state == "playing")
     track, stream = probe.one.player.track, probe.one.player.stream
     details = stream.song_details(track)
-    assert f"{track.title} \u2013 Artist".encode() in details
+    assert f"Artist - {track.title}".encode() in details
     assert TOKEN.encode() not in details
     server = probe.one.player.server
     answer = await http_get(LOOPBACK, server.port, f"/cover/{track.cover_id}.jpg", {})

@@ -24,6 +24,7 @@ from ..ws import STREAM_ERRORS, read_http_head
 Log = Callable[..., None]
 CHUNK = 16384
 METAINT = 16000  # bytes of audio between two places for song details
+STATION = "Plexamp"  # the name of every stream, which stays while the songs change
 MAX_FAILURES = 5  # unplayable tracks in a row before giving up
 
 
@@ -280,10 +281,9 @@ class Stream:
             text = " ".join(text.replace("';", "\u2019;").split())
             return text.encode()[:limit].decode("utf-8", "ignore")
 
-        # The song first: a BluOS display has room for little more. The long dash
-        # keeps others from reading it as the usual "artist - title".
-        names = (clean(track.title, 500), clean(track.artist, 500))
-        text = f"StreamTitle='{' \u2013 '.join(name for name in names if name)}';"
+        # "Artist - Title" is what web radio sends, and what players take apart.
+        names = (clean(track.artist, 500), clean(track.title, 500))
+        text = f"StreamTitle='{' - '.join(name for name in names if name)}';"
         if track.fetch_cover is not None:
             self.covers[track.cover_id] = track
             base = f"http://{self.server.ip}:{self.server.port}"
@@ -397,8 +397,7 @@ class StreamServer:
                 await writer.drain()
                 return
             details = headers.get("icy-metadata") == "1"
-            # No icy-name: BluOS would show it above the song, in larger text.
-            icy = f"icy-metaint: {METAINT}\r\n"
+            icy = f"icy-name: {STATION}\r\nicy-metaint: {METAINT}\r\n"
             writer.write(
                 (
                     f"HTTP/1.1 200 OK\r\nContent-Type: {self.fmt.content_type}\r\n"

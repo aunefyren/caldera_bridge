@@ -54,6 +54,7 @@ class Speakers:
         self.sound = {KITCHEN: SilentSpeaker(), OFFICE: SilentSpeaker()}
         self.groups: dict[str, list[str]] = {KITCHEN: [], OFFICE: []}
         self.fail = False
+        self.extra: dict | None = None
         for service in (
             *("play_media", "media_pause", "media_play", "media_stop"),
             *("join", "unjoin", "volume_set"),
@@ -84,6 +85,7 @@ class Speakers:
         if self.fail:
             raise HomeAssistantError("the speaker did not answer")
         if call.service == "play_media":
+            self.extra = call.data["extra"]
             await self.sound[eid].play(call.data["media_content_id"])
             self.set(eid, "playing")
         elif call.service == "media_stop":
@@ -185,6 +187,7 @@ async def test_cast(hass: HomeAssistant, bridge, speakers, plex) -> None:
     """A cast plays on the media player and is reported to Plex."""
     await cast(bridge, plex, KITCHEN)
     assert speakers.calls == [("play_media", KITCHEN)]
+    assert speakers.extra == {"title": "Plexamp"}
     await wait_for(lambda: speakers.sound[KITCHEN].received > 0)
     await wait_for(lambda: bool(plex.reports))
     assert plex.reports[0]["ratingKey"] == "2"

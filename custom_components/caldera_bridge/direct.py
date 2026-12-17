@@ -18,6 +18,7 @@ from homeassistant.components.media_player.const import (
     ATTR_GROUP_MEMBERS,
     ATTR_MEDIA_CONTENT_ID,
     ATTR_MEDIA_CONTENT_TYPE,
+    ATTR_MEDIA_EXTRA,
     DOMAIN as MEDIA_PLAYER_DOMAIN,
     SERVICE_JOIN,
     SERVICE_PLAY_MEDIA,
@@ -41,7 +42,7 @@ from .const import (
     STREAM_LATENCY_SECONDS,
 )
 from .snapjack import RoomConfig
-from .snapjack.playback import Player, PlayerRoom, StreamServer
+from .snapjack.playback import STATION, Player, PlayerRoom, StreamServer
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -61,7 +62,13 @@ class MediaPlayerSpeaker:
         """Play a stream."""
         await self._call(
             SERVICE_PLAY_MEDIA,
-            **{ATTR_MEDIA_CONTENT_ID: url, ATTR_MEDIA_CONTENT_TYPE: MediaType.MUSIC},
+            **{
+                ATTR_MEDIA_CONTENT_ID: url,
+                ATTR_MEDIA_CONTENT_TYPE: MediaType.MUSIC,
+                # For players that do not read the details in the stream. It names
+                # the stream, as they would show a song's title for all of it.
+                ATTR_MEDIA_EXTRA: {"title": STATION},
+            },
         )
 
     async def pause(self) -> None:

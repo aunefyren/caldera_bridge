@@ -491,7 +491,7 @@ Apple Music or AirPlay:
 
 | Tried | Result |
 |---|---|
-| ICY without `icy-name` | `StreamTitle` moves up to line 1. **Used now** |
+| ICY without `icy-name` | `StreamTitle` moves up to line 1. Used in beta.3 and beta.4 |
 | `title1` to `title3` and `image` in `/Play`, with ICY | `title1` acts as the station name; `title2` and `title3` are ignored |
 | `serviceName`, `serviceIcon` and `totlen` in `/Play` | Ignored |
 | An M3U playlist of one file per song | Title and length of the first song; then BluOS left the playlist and played its own queue |
@@ -513,3 +513,11 @@ in the probe logs). It also leaves the stream when something else is played on t
   arrived. The stream now ends with 10 s of silence, so the stop comes first.
 - Line 1 of the display has room for two short rows: "Johann Johannsson - ..." hid the song. The
   song now comes first.
+
+### What is sent, for all speakers
+Fitting the text to the C700 (no station name, song first) was undone after beta.4: it departs
+from what other players expect. The stream follows web radio: `icy-name` "Plexamp",
+`StreamTitle` "Artist - Title", `StreamUrl` the cover. `play_media` gets `extra.title`
+"Plexamp", for integrations that read it. In Home Assistant 2026.10.4 DLNA and Cast use it
+for any stream, Sonos only for share links. Fitting one brand's display is for its own
+integration: aunefyren/bluesound_alt#26.

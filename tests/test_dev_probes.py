@@ -39,6 +39,7 @@ from snapjack.playback import (
     player as playback_player,
     room as playback_room,
 )
+from snapjack.playback.stream import sent_bits, sent_rate
 from snapjack.proxy import http_get
 from speakers import HomeAssistantSpeaker, SilentSpeaker
 
@@ -209,6 +210,138 @@ async def test_stream_ids(server, tmp_path) -> None:
     path = stream.url.removeprefix(f"http://{LOOPBACK}:{server.port}")
     response = await http_get(LOOPBACK, server.port, path, {})
     assert response.status.startswith("404")
+
+
+def noise(path: Path, rate: int, bits: int, *codec: str, seconds: int = 1) -> Path:
+    """Write noise that uses every bit of the format and differs between channels."""
+    sample = "s16" if bits == 16 else "s32"
+    left, right = (f"anoisesrc=r={rate}:d={seconds}:a=0.5:seed={n}" for n in (1, 2))
+    source = f"{left}[l];{right}[r];[l][r]amerge,aformat=sample_fmts={sample}"
+    depth = ["-bits_per_raw_sample", str(bits)] if path.suffix == ".flac" else []
+    ffmpeg("-f", "lavfi", "-i", source, "-ac", "2", *depth, *codec, str(path))
+    return path
+
+
+def decoded(source: str, data: bytes | None = None) -> bytes:
+    """Return the samples of a file, or of data if the source is "-"."""
+    return ffmpeg("-i", source, "-f", "s32le", "-", data=data)
+
+
+def stream_format(data: bytes) -> tuple[int, int]:
+    """Return the sample rate and bit depth a FLAC stream says it has."""
+    assert data[:4] == b"fLaC"
+    info = int.from_bytes(data[18:26], "big")  # 20 bits rate, 3 channels, 5 depth
+    return info >> 44, (info >> 36 & 31) + 1
+
+
+@pytest.mark.parametrize("bits", [16, 24])
+@pytest.mark.parametrize("rate", [44100, 48000, 96000, 192000])
+async def test_original_is_identical(server, tmp_path, rate, bits) -> None:
+    """With original quality, lossless audio arrives bit for bit and gapless."""
+    server.original = True
+    path = noise(tmp_path / "a.flac", rate, bits)
+    stream = add(server, [local_track(path, 1), local_track(path, 1)])
+    flac = await read_stream(stream.url)
+    assert stream_format(flac) == (rate, bits)
+    expected = decoded(str(path))
+    if bits == 24:  # the test is only worth something if the low bits are used
+        assert any(expected[1::4])
+    assert decoded("-", flac) == expected * 2
+
+
+@pytest.mark.parametrize(
+    ("name", "rate", "bits", "codec", "sent"),
+    [
+        ("a.wav", 96000, 24, ["-c:a", "pcm_s24le"], (96000, 24)),
+        ("a.m4a", 48000, 24, ["-c:a", "alac", "-sample_fmt", "s32p"], (48000, 24)),
+        ("a.m4a", 44100, 16, ["-c:a", "alac"], (44100, 16)),
+        ("a.mp3", 48000, 16, ["-c:a", "libmp3lame"], (48000, 16)),
+        ("a.m4a", 44100, 16, ["-c:a", "aac"], (44100, 16)),
+        ("a.wav", 384000, 24, ["-c:a", "pcm_s24le"], (192000, 24)),
+        ("a.wav", 22050, 16, ["-c:a", "pcm_s16le"], (44100, 16)),
+    ],
+)
+async def test_original_format(server, tmp_path, name, rate, bits, codec, sent) -> None:
+    """Each kind of file is sent in its own format, within what players support."""
+    server.original = True
+    path = noise(tmp_path / name, rate, bits, *codec)
+    flac = await read_stream(add(server, [local_track(path, 1)]).url)
+    assert stream_format(flac) == sent
+
+
+def test_dsd_format() -> None:
+    """DSD, which ffmpeg cannot write, becomes the highest rate of its family."""
+    assert (sent_rate(352800), sent_rate(705600)) == (176400, 176400)
+    assert sent_bits({"codec_name": "dsd_lsbf_planar", "bits_per_sample": 1}) == 24
+
+
+async def test_cd_quality_joins_every_format(server, tmp_path) -> None:
+    """Without original quality, one stream carries every format."""
+    tracks = [
+        local_track(noise(tmp_path / "a.flac", 96000, 24), 1),
+        local_track(noise(tmp_path / "b.flac", 48000, 16), 1),
+    ]
+    stream = add(server, tracks)
+    assert stream_format(await read_stream(stream.url)) == (RATE, 16)
+    assert stream.render.frames == 2 * RATE
+
+
+async def test_unreadable_first_track(server, tmp_path) -> None:
+    """The format comes from the first track that can be played."""
+    server.original = True
+    bad = tmp_path / "bad.flac"
+    bad.write_bytes(b"not audio")
+
+    async def broken() -> str:
+        raise OSError("gone")
+
+    good = local_track(noise(tmp_path / "a.flac", 96000, 24), 1)
+    tracks = [Track("broken", 1000, broken), local_track(bad, 1), good]
+    stream = add(server, tracks)
+    assert stream_format(await read_stream(stream.url)) == (96000, 24)
+    assert stream.render.frames == 96000
+    assert stream.position(0.5) == (good, 500)
+
+
+async def test_format_change(server, tmp_path) -> None:
+    """A new stream starts when the old one has been heard, not when it was sent."""
+    server.original, server.tail = True, 10
+    cd, high = tmp_path / "cd.flac", tmp_path / "high.flac"
+    one, two = keep(noise(cd, 44100, 16, seconds=2), 2, 2)
+    three, four = keep(noise(high, 96000, 24, seconds=2), 2, 2)
+    speaker, events = SilentSpeaker(), []
+    player = Player(server, speaker, lambda kind, **_k: events.append(kind))
+    try:
+        player.load([one, two, three, four])
+        await wait_for(lambda: player.state == "playing")
+        first = player.stream
+        await wait_for(lambda: first.render.music_end is not None)
+        assert first.render.music_end == 4 * 44100
+        assert player.track is one  # all of it was sent ahead
+        seen = [one]
+        heard = 0.0
+
+        def followed() -> bool:
+            nonlocal heard
+            if player.stream is first:
+                heard = player.elapsed()
+            if player.track is not seen[-1]:
+                seen.append(player.track)
+            return player.stream not in (None, first) and player.state == "playing"
+
+        await wait_for(followed)
+        assert heard >= 3.9
+        assert seen == [one, two, three]
+        second = player.stream
+        assert (second.fmt.rate, second.fmt.bits) == (96000, 24)
+        assert "stop_accepted" not in events  # the speaker went straight over
+        player.seek(1000)
+        await wait_for(lambda: player.stream not in (None, second))
+        await wait_for(lambda: player.track is four)
+        assert player.stream.fmt == second.fmt
+        await wait_for(lambda: player.state == "stopped")
+    finally:
+        await player.close()
 
 
 async def test_replacing_a_stalled_stream(server, tmp_path) -> None:

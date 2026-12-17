@@ -22,10 +22,12 @@
         "description": "Every speaker you choose shows up in Plexamp as a player that you can cast to and group with the others.",
         "data": {
           "rooms": "Speakers to offer in Plexamp",
+          "quality": "Sound quality",
           "stream_port": "Stream port"
         },
         "data_description": {
           "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
+          "quality": "Original keeps the sample rate and bit depth of each song. There is a gap of about 2 seconds when they change from one song to the next, and the speakers must support them, up to 192 kHz and 24-bit. CD quality converts everything to 44.1 kHz, 16-bit, and never has gaps.",
           "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
         }
       },
@@ -78,10 +80,12 @@
         "title": "Choose the speakers",
         "data": {
           "rooms": "Speakers to offer in Plexamp",
+          "quality": "Sound quality",
           "stream_port": "Stream port"
         },
         "data_description": {
           "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
+          "quality": "Original keeps the sample rate and bit depth of each song. There is a gap of about 2 seconds when they change from one song to the next, and the speakers must support them, up to 192 kHz and 24-bit. CD quality converts everything to 44.1 kHz, 16-bit, and never has gaps.",
           "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
         }
       }
@@ -91,6 +95,14 @@
       "anchor_in_rooms": "The anchor speaker cannot also be offered as a room.",
       "no_rooms": "Choose at least one speaker.",
       "cannot_play": "One of these speakers cannot play audio from a web address."
+    }
+  },
+  "selector": {
+    "quality": {
+      "options": {
+        "cd": "CD quality",
+        "original": "Original quality"
+      }
     }
   }
 }

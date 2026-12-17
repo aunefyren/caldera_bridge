@@ -521,3 +521,33 @@ from what other players expect. The stream follows web radio: `icy-name` "Plexam
 "Plexamp", for integrations that read it. In Home Assistant 2026.10.4 DLNA and Cast use it
 for any stream, Sonos only for share links. Fitting one brand's display is for its own
 integration: aunefyren/bluesound_alt#26.
+
+## Original quality (2026-12-17, issue #2)
+Not yet tried on a real speaker. What was decided, and what was measured without one:
+
+- A stream has one format. When the next song has another, the stream ends with its usual
+  10 s of silence, and the player starts a new one when the old song has been heard.
+- Lossy songs have no bit depth. They are sent as 16-bit at their own sample rate, so they
+  share a stream with CD-quality songs.
+- The limit is 192 kHz and 24-bit. Higher rates are halved until they fit (DSD becomes
+  176.4 kHz); rates that players may not know become 44.1 kHz.
+- Nothing is adapted to the speaker: Home Assistant does not tell what one can play. For
+  speakers that cannot play high sample rates there is the CD quality setting, the default.
+
+Lossless 16 and 24-bit files at 44.1, 48, 96 and 192 kHz came out bit for bit identical,
+across a join too (`test_original_is_identical`).
+
+Cost of one stream, as an upper bound: 60 s of loud noise, different in each channel, sent
+as fast as possible in Docker on a 16-core PC. A Home Assistant host will need more CPU.
+
+| Source | CD: one core | CD: Mbit/s | Original: one core | Original: Mbit/s |
+|---|---|---|---|---|
+| 44.1 kHz / 16-bit | 1.0% | 1.4 | 1.2% | 1.4 |
+| 44.1 kHz / 24-bit | 1.1% | 1.4 | 1.4% | 2.1 |
+| 48 kHz / 24-bit | 1.1% | 1.4 | 1.4% | 2.3 |
+| 96 kHz / 24-bit | 1.3% | 1.3 | 2.1% | 4.5 |
+| 192 kHz / 24-bit | 1.9% | 1.3 | 4.9% | 9.0 |
+
+Open: the real length of the gap at a format change, and whether the 1.8 s from first byte to
+sound also holds at high sample rates. If it is longer there, the switch cuts off the end of
+the song before it.

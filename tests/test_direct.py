@@ -21,10 +21,12 @@ from custom_components.caldera_bridge.bridge import Bridge
 from custom_components.caldera_bridge.const import (
     CONF_IDENTITIES,
     CONF_MODE,
+    CONF_QUALITY,
     CONF_ROOMS,
     CONF_STREAM_PORT,
     DOMAIN,
     MODE_DIRECT,
+    QUALITY_ORIGINAL,
 )
 from custom_components.caldera_bridge.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -200,6 +202,17 @@ async def test_cast(hass: HomeAssistant, bridge, speakers, plex) -> None:
     diagnostics = await async_get_config_entry_diagnostics(hass, bridge.entry)
     assert diagnostics["bridge"]["rooms"][KITCHEN]["tracks"] == 3
     assert TOKEN not in str(diagnostics)
+
+
+async def test_quality(hass: HomeAssistant, direct_entry) -> None:
+    """Original quality is only used when chosen; older entries have no choice."""
+    assert await hass.config_entries.async_setup(direct_entry.entry_id)
+    assert not direct_entry.runtime_data.server.original
+    options = {**direct_entry.options, CONF_QUALITY: QUALITY_ORIGINAL}
+    hass.config_entries.async_update_entry(direct_entry, options=options)
+    await hass.async_block_till_done()
+    assert direct_entry.runtime_data.server.original
+    assert await hass.config_entries.async_unload(direct_entry.entry_id)
 
 
 async def test_stream_port_in_use(hass: HomeAssistant, direct_entry, tmp_path) -> None:

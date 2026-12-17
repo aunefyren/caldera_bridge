@@ -36,9 +36,11 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .bridge import _LOGGER, Bridge
 from .const import (
+    CONF_QUALITY,
     CONF_STREAM_PORT,
     DEFAULT_STREAM_PORT,
     MEMBERSHIP_SETTLE_SECONDS,
+    QUALITY_ORIGINAL,
     STREAM_LATENCY_SECONDS,
 )
 from .snapjack import RoomConfig
@@ -127,6 +129,7 @@ class DirectBridge(Bridge):
             int(self.entry.options.get(CONF_STREAM_PORT, DEFAULT_STREAM_PORT)),
             self.host.log,
             ffmpeg=get_ffmpeg_manager(self.hass).binary,
+            original=self.entry.options.get(CONF_QUALITY) == QUALITY_ORIGINAL,
         )
         await self.server.start()
 

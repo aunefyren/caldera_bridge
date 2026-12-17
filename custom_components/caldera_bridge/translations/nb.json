@@ -22,10 +22,12 @@
         "description": "Hver høyttaler du velger, vises i Plexamp som en spiller du kan caste til og gruppere med de andre.",
         "data": {
           "rooms": "Høyttalere som skal vises i Plexamp",
+          "quality": "Lydkvalitet",
           "stream_port": "Strømmeport"
         },
         "data_description": {
           "rooms": "Høyttalere som kan spille lyd fra en nettadresse. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her.",
+          "quality": "Original beholder samplingsfrekvensen og bitdybden til hver sang. Det blir en pause på omtrent 2 sekunder når de endrer seg fra én sang til den neste, og høyttalerne må støtte dem, opptil 192 kHz og 24-bit. CD-kvalitet gjør alt om til 44,1 kHz, 16-bit, og har aldri pauser.",
           "stream_port": "TCP-porten på Home Assistant der høyttalerne henter lyden. Endre den bare hvis noe annet bruker den."
         }
       },
@@ -78,10 +80,12 @@
         "title": "Velg høyttalerne",
         "data": {
           "rooms": "Høyttalere som skal vises i Plexamp",
+          "quality": "Lydkvalitet",
           "stream_port": "Strømmeport"
         },
         "data_description": {
           "rooms": "Høyttalere som kan spille lyd fra en nettadresse. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her.",
+          "quality": "Original beholder samplingsfrekvensen og bitdybden til hver sang. Det blir en pause på omtrent 2 sekunder når de endrer seg fra én sang til den neste, og høyttalerne må støtte dem, opptil 192 kHz og 24-bit. CD-kvalitet gjør alt om til 44,1 kHz, 16-bit, og har aldri pauser.",
           "stream_port": "TCP-porten på Home Assistant der høyttalerne henter lyden. Endre den bare hvis noe annet bruker den."
         }
       }
@@ -91,6 +95,14 @@
       "anchor_in_rooms": "Ankerhøyttaleren kan ikke også vises som et rom.",
       "no_rooms": "Velg minst én høyttaler.",
       "cannot_play": "En av disse høyttalerne kan ikke spille lyd fra en nettadresse."
+    }
+  },
+  "selector": {
+    "quality": {
+      "options": {
+        "cd": "CD-kvalitet",
+        "original": "Original kvalitet"
+      }
     }
   }
 }

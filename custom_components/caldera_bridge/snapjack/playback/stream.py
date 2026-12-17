@@ -3,8 +3,9 @@
 Each track is decoded to PCM by its own ffmpeg, the PCM is written back to back into
 one encoder, and the encoder's output is the HTTP response. ffmpeg trims MP3 padding
 while decoding; for AAC it leaves the end padding in (20 ms on a test file), so that
-is cut here from the length in the MP4 container. The speaker only ever sees
-/stream/<random id>; where the audio came from stays here.
+is cut here from the length in the MP4 container. A stream has one format, so when
+the original quality is kept, it ends where the next track has another. The speaker
+only ever sees /stream/<random id>; where the audio came from stays here.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import contextlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 import secrets
@@ -26,11 +27,13 @@ CHUNK = 16384
 METAINT = 16000  # bytes of audio between two places for song details
 STATION = "Plexamp"  # the name of every stream, which stays while the songs change
 MAX_FAILURES = 5  # unplayable tracks in a row before giving up
+# The sample rates sent as they are; players in general support no others.
+RATES = (44100, 48000, 88200, 96000, 176400, 192000)
 
 
 @dataclass(frozen=True)
 class Format:
-    """The one format every track is converted to."""
+    """The one format every track in a stream is converted to."""
 
     rate: int = 44100
     bits: int = 16
@@ -151,13 +154,13 @@ class Render:
         # (first frame, track, offset into that track in ms)
         self.marks: list[tuple[int, Track, int]] = []
         self.first_byte_at: float | None = None  # monotonic
-        self.music_end: int | None = None  # frames, once the last track is in
+        self.music_end: int | None = None  # frames, once this stream's last track is in
         self.fed = False  # everything has been handed over, the silence too
         self.closed_at: float | None = None  # monotonic
 
     async def feed(self, encoder: asyncio.StreamWriter) -> None:
         """Decode the tracks back to back into the encoder."""
-        stream, server = self.stream, self.stream.server
+        stream, server, fmt = self.stream, self.stream.server, self.stream.fmt
         started = time.monotonic()
         track: Track | None = stream.track
         offset_ms, failures = stream.offset_ms, 0
@@ -165,15 +168,20 @@ class Render:
             before = self.frames
             try:
                 path = await track.path()
+                wanted = await server.format_of(track)
             except Exception as err:  # a bad track must not end the queue
                 server.log("track_fetch_failed", title=track.title, error=repr(err))
             else:
+                if wanted not in (None, fmt):
+                    # The player starts a new stream once this one has been heard.
+                    server.log("format_change", title=track.title)
+                    break
                 if (following := stream.next_track(track)) is not None:
                     following.prefetch()
                 self.marks.append((self.frames, track, offset_ms))
                 server.log("track_join", title=track.title, at_frame=self.frames)
                 await self._decode(path, offset_ms, encoder, started)
-                sent_ms = (self.frames - before) * 1000 // server.fmt.rate
+                sent_ms = (self.frames - before) * 1000 // fmt.rate
                 missing = track.duration_ms - offset_ms - sent_ms
                 if track.duration_ms and missing > 2000:
                     server.log("track_short", title=track.title, missing_ms=missing)
@@ -183,7 +191,7 @@ class Render:
         self.music_end = self.frames
         # A speaker whose stream ends goes on to its own queue, if it has one. Keep
         # it busy until the player has seen the end and told it to stop.
-        silence = bytes(server.fmt.rate // 10 * server.fmt.frame_bytes)
+        silence = bytes(fmt.rate // 10 * fmt.frame_bytes)
         for _ in range(round(server.tail * 10)):
             await self._write(silence, encoder, started)
         self.fed = True
@@ -193,7 +201,7 @@ class Render:
         self, data: bytes, encoder: asyncio.StreamWriter, started: float
     ) -> None:
         """Hand over whole frames, no further ahead than the server allows."""
-        fmt, limit = self.stream.server.fmt, self.stream.server.ahead
+        fmt, limit = self.stream.fmt, self.stream.server.ahead
         ahead = self.frames / fmt.rate - (time.monotonic() - started)
         if ahead > limit:
             await asyncio.sleep(ahead - limit)
@@ -204,7 +212,7 @@ class Render:
     async def _decode(
         self, path: str, offset_ms: int, encoder: asyncio.StreamWriter, started: float
     ) -> None:
-        server, fmt = self.stream.server, self.stream.server.fmt
+        server, fmt = self.stream.server, self.stream.fmt
         seek = ["-ss", f"{offset_ms / 1000:.3f}"] if offset_ms else []
         samples = await aac_samples(server.ffmpeg, path, offset_ms)
         trim = [] if samples is None else ["-af", f"atrim=end_sample={samples}"]
@@ -259,6 +267,8 @@ class Stream:
         self.server, self.next_track = server, next_track
         self.track, self.offset_ms = track, offset_ms
         self.id = secrets.token_urlsafe(16)
+        self.fmt = server.fmt  # settled before the first render
+        self._settled = not server.original
         self.render: Render | None = None
         # Set by the player: called when a speaker fetches the stream again, and
         # returns the seconds heard so far.
@@ -272,6 +282,24 @@ class Stream:
             f"http://{self.server.ip}:{self.server.port}"
             f"/stream/{self.id}.{self.server.fmt.codec}"
         )
+
+    async def settle_format(self) -> None:
+        """Take the format of the first track that can be played."""
+        track, fmt = self.track, None
+        for _ in range(MAX_FAILURES):
+            if track is None or self._settled:
+                break
+            try:
+                await track.path()
+                fmt = await self.server.format_of(track)
+            except Exception as err:  # reported again when it is to be sent
+                self.server.log("format_unknown", title=track.title, error=repr(err))
+            if fmt is not None:
+                break
+            track = self.next_track(track)
+        if not self._settled:  # another speaker of the group may have been first
+            self._settled, self.fmt = True, fmt or self.fmt
+            self.server.log("stream_format", rate=self.fmt.rate, bits=self.fmt.bits)
 
     def song_details(self, track: Track) -> bytes:
         """Return a track's details as a block to put in the audio."""
@@ -295,7 +323,7 @@ class Stream:
 
     def position(self, elapsed: float) -> tuple[Track, int]:
         """Return (track, ms) for `elapsed` seconds of heard audio."""
-        rate = self.server.fmt.rate
+        rate = self.fmt.rate
         frame = max(0, int(elapsed * rate))
         found = (self.track, self.offset_ms)
         for first, track, offset_ms in self.render.marks if self.render else []:
@@ -306,7 +334,7 @@ class Stream:
 
     def upcoming(self, elapsed: float) -> list[Track]:
         """Return the tracks handed to the encoder but not heard yet."""
-        frame = max(0, int(elapsed * self.server.fmt.rate))
+        frame = max(0, int(elapsed * self.fmt.rate))
         marks = self.render.marks if self.render else []
         # The first mark is the starting track, even before anything is heard.
         return [track for first, track, _ in marks[1:] if first > frame]
@@ -317,7 +345,7 @@ class Stream:
         return (
             render is not None
             and render.music_end is not None
-            and elapsed * self.server.fmt.rate >= render.music_end
+            and elapsed * self.fmt.rate >= render.music_end
         )
 
 
@@ -333,9 +361,11 @@ class StreamServer:
         ffmpeg: str = "ffmpeg",
         ahead: float = 30.0,
         tail: float = 10.0,
+        original: bool = False,
     ) -> None:
         self.ip, self.port, self.log = ip, port, log
         self.fmt, self.ffmpeg = fmt or Format(), ffmpeg
+        self.original = original  # keep each track's own rate and bits, not fmt's
         self.ahead = ahead  # seconds of audio to send ahead of real time
         self.tail = tail  # seconds of silence after the last track
         self.streams: dict[str, Stream] = {}
@@ -350,6 +380,16 @@ class StreamServer:
             self._server.close()
         for stream in list(self.streams.values()):
             await self.remove(stream)
+
+    async def format_of(self, track: Track) -> Format | None:
+        """Return the format to send a track in, None if its file tells nothing."""
+        if not self.original:
+            return self.fmt
+        info = await probe(self.ffmpeg, await track.path())
+        audio = (info.get("streams") or [{}])[0]
+        if not (rate := int(audio.get("sample_rate") or 0)):
+            return None
+        return replace(self.fmt, rate=sent_rate(rate), bits=sent_bits(audio))
 
     def add(
         self,
@@ -441,6 +481,8 @@ class StreamServer:
     async def _send(
         self, stream: Stream, writer: asyncio.StreamWriter, ip: str, details: bool
     ) -> None:
+        await stream.settle_format()
+        fmt = stream.fmt
         # Grouped speakers may each connect; the first live one sets the clock.
         old, render = stream.render, Render(stream, ip)
         if old is None or old.closed_at or old.ip == ip:
@@ -458,10 +500,10 @@ class StreamServer:
                 if old.closed_at is None:
                     old.task.cancel()
             stream.render = render
-        raw = ("-f", self.fmt.pcm, "-ar", str(self.fmt.rate), "-ac", "2")
+        raw = ("-f", fmt.pcm, "-ar", str(fmt.rate), "-ac", "2")
         encoder = await asyncio.create_subprocess_exec(
             *(self.ffmpeg, "-v", "error", "-probesize", "32", "-analyzeduration", "0"),
-            *(*raw, "-i", "-", *self.fmt.encoder_args(), "-flush_packets", "1", "-"),
+            *(*raw, "-i", "-", *fmt.encoder_args(), "-flush_packets", "1", "-"),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
         )
@@ -485,9 +527,32 @@ class StreamServer:
                 "stream_closed",
                 ip=ip,
                 bytes=sent,
-                seconds=round(render.frames / self.fmt.rate, 1),
+                seconds=round(render.frames / fmt.rate, 1),
                 complete=render.fed,
             )
+
+
+def sent_rate(rate: int) -> int:
+    """Return a track's own sample rate, or one that players support.
+
+    Halving keeps to the same family: DSD, which ffmpeg decodes at 352.8 kHz or
+    more, becomes 176.4 kHz.
+    """
+    while rate > RATES[-1]:
+        rate //= 2
+    return rate if rate in RATES else RATES[0]
+
+
+def sent_bits(audio: dict[str, Any]) -> int:
+    """Return 24 for a lossless track of more than 16 bits, else 16.
+
+    ffprobe gives no bit depth for lossy audio. That is sent as 16 bits, so it
+    shares a stream with CD-quality tracks.
+    """
+    if audio.get("codec_name", "").startswith(("dsd", "dst")):
+        return 24  # one bit, at a rate that makes up for it
+    names = ("bits_per_raw_sample", "bits_per_sample")  # which one depends on the codec
+    return 24 if max(int(audio.get(name) or 0) for name in names) > 16 else 16
 
 
 async def probe(ffmpeg: str, path: str) -> dict[str, Any]:

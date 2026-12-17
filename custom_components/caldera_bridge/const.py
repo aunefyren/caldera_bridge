@@ -18,6 +18,9 @@ CONF_ANCHOR = "anchor"  # the media player that plays the Caldera node's audio
 CONF_ROOMS = "rooms"  # the media players offered as rooms in Plexamp
 CONF_STREAM_PORT = "stream_port"  # where speakers fetch the audio, playing directly
 DEFAULT_STREAM_PORT = 8099
+CONF_QUALITY = "quality"  # the format of the audio, playing directly
+QUALITY_CD = "cd"  # everything as 44.1 kHz, 16-bit
+QUALITY_ORIGINAL = "original"  # each song's own sample rate and bit depth
 
 MESH_PORT_BASE = 1998
 COMPANION_PORT_BASE = 32500

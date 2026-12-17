@@ -352,3 +352,93 @@ Final test, GDM and phone rules removed: an allow-list on TCP 32500 (loopback, t
 Home Assistant host .171, this PC .76; reject the rest) alone keeps C700 out of the
 cast list, and casting to Fake Living Room still plays. One rule is enough; the GDM
 block is not needed. (The README documents this allow-list.)
+
+## Playing without a Caldera node, step 2: grouping (2026-12-17, issue #1)
+Question: does Plexamp group our rooms when no real Caldera node is on the network?
+Probe: `dev/player_probe.py --dry-run` on Windows with "Probe One" and "Probe Two",
+the Caldera container stopped and the integration disabled. Audio was discarded.
+
+| Step | Result | Evidence |
+|---|---|---|
+| Plexamp lists both rooms with no node running | PASS | user; all real peers lost by 09:42:33, cast at 09:43:02 |
+| Group, keep the group, ungroup | PASS | user; `setSinksForSource` to Probe One at 09:43:55, 09:44:26, 09:44:38 |
+| Switch to the phone and back | Group kept | user; only `stop` was sent, no empty `setSinksForSource` |
+| Cast, track, artwork, progress bar | PASS on the second try | user; see below |
+| Pause, play, seek, quick skips, skip to a track, a second cast | PASS | user; log 09:48-09:49, no failures |
+
+- **The timeline format matters.** With our first format (`itemType`, and a `<Track>`
+  nested in the `<Timeline>`) Plexamp showed buffering while we reported `playing`. It
+  works with a flat `<Timeline>` modelled on Caldera Sonos Bridge, which also has
+  `mute`, `playQueueItemCount`, `providerIdentifier`, and `location` and
+  `machineIdentifier` on the container. Which of these differences mattered was not tested.
+- Dragging the progress bar sends either `seekTo` alone or pause, `seekTo`, play.
+- `skipNext` while paused was taken as "play the next track"; not compared with a
+  real node.
+- `playQueueSelectedItemOffset` is the selected track's place in the queue, not a time.
+- Windows: asyncio never sees a killed ffmpeg as finished while its output is unread,
+  so closing a stream hung and blocked later casts. Reproduced and fixed
+  (`dev/gapless.py`, `_kill`).
+
+Verdict for step 2: **GO**.
+
+## Playing without a Caldera node, step 1: one stream (2026-12-17, issue #1)
+Question: does one joined FLAC stream play gaplessly on BluOS speakers? Probe:
+`dev/stream_test.py` on Windows through Home Assistant, with generated tones (tracks 1
+and 2 are halves of one steady tone). C700, Bathroom and Office were grouped, except in
+the repeat of the join test, which used one speaker alone.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Join between two tracks, one speaker | **Gapless** | user, in a repeat listening past the join; the same stream rebuilt on the PC has no extra samples or jump |
+| `play` to sound | 3.2 s | user's key press, so reaction time is included |
+| `seek` to sound | 2.4 s, with a 0.1-1 s gap | same |
+| `skip` to sound | 1.9 s, with a short gap | same |
+| 60 s pause | Resumes by itself on the same connection | log: no new request |
+| Grouped speakers | In sync, also after a skip ("think so") | user, by ear, with tones |
+
+- One speaker fetches the stream for the whole group. It sends no `Range` or `HEAD`.
+- The first byte leaves about 0.3 s after a seek or skip; the rest is the speaker.
+- Home Assistant reported position 14 s when our clock said 15.8 s, so the speaker is
+  about 1.8 s behind the first byte (used as `--latency` in step 3).
+- Not tested: the join on grouped speakers, a 5-minute pause, and sync with real music.
+
+Verdict for step 1: **GO**.
+
+## Playing without a Caldera node, step 3: a Plex queue (2026-12-17, issue #1)
+Probe: `dev/player_probe.py` on Windows, "Probe Office" and "Probe Bathroom" playing on
+the two Pulse Flex speakers through Home Assistant; no Caldera node, integration off.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Cast from Plexamp; track, artwork, progress | PASS | user; `playMedia` and `createPlayQueue` both work |
+| Song change on an album that flows together ("Best Friends" to "Is There Someone Else?") | PASS, "as expected" | user |
+| The same while both speakers are grouped | PASS | user |
+| Pause, play, skip, seek, volume | PASS, "snappier" than through Caldera | user; no failed calls in the log |
+| Add a speaker while playing | In sync, own volume slider, but **the song restarted** | user; log 11:43:24 |
+| Remove it again | PASS, the other plays on | user; log 11:44:50 |
+| 67 s pause | Continues where it was, same connection | user; log 11:45:07-11:46:14 |
+
+- **Adding a speaker makes BluOS fetch the stream again.** The leader reported `paused`,
+  dropped its connection and requested the same address 27 ms later; our server then sent
+  the stream from its beginning. A repeated fetch from the same speaker now goes on from
+  what was heard. **Retested on the speakers: PASS** (user; log 11:49:58 and 11:50:15,
+  resumed at 0.6 s and 142.8 s).
+- With `--latency 1.8` our clock and Home Assistant's position agreed within 1 s at each
+  pause (32.0/31.4, 56.0/56.0, 69.0/69.6 s).
+
+### Go/no-go
+**GO** for building this into the integration. Grouping, gapless playback and control all
+work without a Caldera node. Conditions:
+
+1. The integration needs ffmpeg and must serve the stream on an address the speakers can
+   reach. The probe ran on a PC; CPU use and behaviour on the Home Assistant host are unknown.
+2. Handle what the probe does not: queue changes while playing, shuffle and repeat, and
+   queues larger than the part Plex sends first.
+3. Report playback to the Plex server (`/:/timeline`, on every change and about every 10 s,
+   as Caldera Sonos Bridge does). The server only sees whole files being downloaded, the
+   next one early, so it cannot tell what was heard; without reports there is no now
+   playing and no play history.
+4. Keep playing through a Caldera node as an option (decided by the user, 2026-12-17).
+
+Not tested: pauses longer than about a minute, hours of continuous playback, speakers other
+than BluOS, more than two speakers with real music, and a speaker that disappears.

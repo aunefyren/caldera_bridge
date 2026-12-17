@@ -339,11 +339,13 @@ def test_redact_tokens() -> None:
             "query": "x=1&token=SECRET&y=2",
             "accessToken": "SECRET",
             "nested": ["X-Plex-Token: SECRET"],
+            "xml": '<Timeline token="SECRET" port="1"/>',
         }
     ) == {
         "query": "x=1&token=REDACTED&y=2",
         "accessToken": "REDACTED",
         "nested": ["X-Plex-Token: REDACTED"],
+        "xml": '<Timeline token="REDACTED" port="1"/>',
     }
 
 

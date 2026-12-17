@@ -17,12 +17,13 @@ from pytest_homeassistant_custom_component.common import (
     async_mock_service,
 )
 
-from custom_components.caldera_bridge.bridge import Bridge, new_identities
+from custom_components.caldera_bridge.bridge import Bridge
 from custom_components.caldera_bridge.const import CONF_IDENTITIES
 from custom_components.caldera_bridge.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.caldera_bridge.snapjack import HostConfig, RoomConfig
+from custom_components.caldera_bridge.snapjack.identity import new_identities
 
 from .conftest import ANCHOR, KITCHEN, NODE_UUID, OFFICE
 

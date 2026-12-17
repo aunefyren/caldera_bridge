@@ -148,7 +148,7 @@ async def bridge(hass: HomeAssistant, direct_entry) -> AsyncIterator[DirectBridg
     """Set up the entry."""
     assert await hass.config_entries.async_setup(direct_entry.entry_id)
     yield direct_entry.runtime_data
-    folder = Path(direct_entry.runtime_data._folder)
+    folder = Path(direct_entry.runtime_data.playback.folder)
     assert await hass.config_entries.async_unload(direct_entry.entry_id)
     assert not await asyncio.to_thread(folder.exists)
 
@@ -209,7 +209,7 @@ async def test_cast(hass: HomeAssistant, bridge, speakers, plex) -> None:
 async def test_quality(hass: HomeAssistant, direct_entry) -> None:
     """CD quality is used unless another is chosen; older entries have no choice."""
     assert await hass.config_entries.async_setup(direct_entry.entry_id)
-    server = direct_entry.runtime_data.server
+    server = direct_entry.runtime_data.playback.server
     assert (server.fmt, server.original) == (Format(44100, 16), False)
     for quality, fmt, original in (
         (QUALITY_HIGH, Format(96000, 24), False),
@@ -218,7 +218,7 @@ async def test_quality(hass: HomeAssistant, direct_entry) -> None:
         options = {**direct_entry.options, CONF_QUALITY: quality}
         hass.config_entries.async_update_entry(direct_entry, options=options)
         await hass.async_block_till_done()
-        server = direct_entry.runtime_data.server
+        server = direct_entry.runtime_data.playback.server
         assert (server.fmt, server.original) == (fmt, original)
     assert await hass.config_entries.async_unload(direct_entry.entry_id)
 

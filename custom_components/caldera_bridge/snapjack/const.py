@@ -3,6 +3,9 @@
 MULTICAST_GROUP = "224.0.0.234"
 BEACON_PORT = 44201
 GDM_PORT = 32412
+# The first room gets these ports, the next ones count up.
+MESH_PORT_BASE = 1998
+COMPANION_PORT_BASE = 32500
 
 BEACON_INTERVAL = 1.0  # seconds between beacons, per room
 PEER_TIMEOUT = 5.0  # a peer without beacon or connection for this long is gone

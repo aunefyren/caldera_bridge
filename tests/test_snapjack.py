@@ -6,16 +6,20 @@ runs the rooms the integration would run. No Home Assistant is involved.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from collections.abc import AsyncIterator, Callable
 import contextlib
 import ipaddress
 import json
+from pathlib import Path
 import socket
+import sys
 import time
 
 import pytest
 
+from custom_components.caldera_bridge import snapjack
 from custom_components.caldera_bridge.snapjack import (
     HostConfig,
     MeshHost,
@@ -445,3 +449,29 @@ async def test_pass_through_to_a_real_node(socket_enabled) -> None:
     finally:
         await host.stop()
         server.close()
+
+
+def test_library_stands_alone() -> None:
+    """The library imports only itself and the standard library."""
+    root = Path(snapjack.__file__).parent
+    files = list(root.rglob("*.py"))
+    assert files
+    outside = []
+    for file in files:
+        inside = len(file.relative_to(root).parts)  # dots that stay in the library
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                names = [node.module]
+            elif isinstance(node, ast.ImportFrom) and node.level > inside:
+                outside.append(f"{file.name}:{node.lineno}")
+                continue
+            else:
+                continue
+            outside += [
+                f"{file.name}:{node.lineno} {name}"
+                for name in names
+                if name.partition(".")[0] not in sys.stdlib_module_names
+            ]
+    assert not outside

@@ -22,10 +22,8 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
-import secrets
 import time
 from typing import TYPE_CHECKING, Any
-import uuid as uuidlib
 
 from homeassistant.components import network
 from homeassistant.components.media_player.const import (
@@ -42,16 +40,15 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
 from .const import (
-    COMPANION_PORT_BASE,
     CONF_ANCHOR,
     CONF_IDENTITIES,
     CONF_NODE_UUID,
     CONF_ROOMS,
     MEMBERSHIP_SETTLE_SECONDS,
-    MESH_PORT_BASE,
     VOLUME_SETTLE_SECONDS,
 )
 from .snapjack import HostConfig, MeshHost, Room, RoomConfig, Upstream
+from .snapjack.identity import new_identities
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -72,32 +69,6 @@ async def async_local_address(
                     ipaddress.ip_network(f"{ip}/{addr['network_prefix']}", strict=False)
                 )
     return ip, networks or [ipaddress.ip_network(f"{ip}/24", strict=False)]
-
-
-def new_identities(
-    identities: dict[str, dict[str, Any]], entity_ids: list[str]
-) -> dict[str, dict[str, Any]]:
-    """Return identities with a stable uuid, Plex id and free ports for new players."""
-    out = {eid: dict(ident) for eid, ident in identities.items()}
-    used_mesh = {i["mesh_port"] for i in out.values()}
-    used_companion = {i["companion_port"] for i in out.values()}
-    for eid in entity_ids:
-        if eid in out:
-            continue
-        n = 0
-        while (
-            MESH_PORT_BASE + n in used_mesh or COMPANION_PORT_BASE + n in used_companion
-        ):
-            n += 1
-        out[eid] = {
-            "uuid": str(uuidlib.uuid4()),
-            "machine_id": "caldera-" + secrets.token_hex(16),
-            "mesh_port": MESH_PORT_BASE + n,
-            "companion_port": COMPANION_PORT_BASE + n,
-        }
-        used_mesh.add(MESH_PORT_BASE + n)
-        used_companion.add(COMPANION_PORT_BASE + n)
-    return out
 
 
 class Bridge:

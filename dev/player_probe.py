@@ -27,13 +27,11 @@ import argparse
 import asyncio
 import ipaddress
 import os
-import tempfile
-from typing import Any
 
 from fake_node import load_identity
 from snapjack import HostConfig, MeshHost, RoomConfig
 from snapjack.log import JsonlLog, redact_str
-from snapjack.playback import Player, PlayerRoom
+from snapjack.playback import Playback, PlayerRoom
 from snapjack.proxy import http_get
 from speakers import HomeAssistant, HomeAssistantSpeaker, SilentSpeaker
 from stream_test import (
@@ -129,9 +127,7 @@ def status(host: MeshHost) -> None:
         )
 
 
-async def add_rooms(
-    args: argparse.Namespace, host: MeshHost, server: Any, folder: str
-) -> None:
+async def add_rooms(args: argparse.Namespace, playback: Playback) -> None:
     """Create one playing room for each --room."""
     ha = None if args.dry_run else HomeAssistant.from_env(args.ha)
     for i, spec in enumerate(args.room):
@@ -144,19 +140,10 @@ async def add_rooms(
             mesh_port=args.port + i,
             companion_port=args.companion_port + i,
         )
-        room = PlayerRoom(host, config, folder)
-        room.reporting = args.report
-        room.player = Player(
-            server,
-            HomeAssistantSpeaker(ha, entity) if ha else SilentSpeaker(),
-            room.log,
-            on_change=lambda: host.changed("playback"),
-            latency=args.latency,
-            restart_after=args.restart_after,
-        )
-        if (volume := (await room.player.speaker.state()).get("volume")) is not None:
+        speaker = HomeAssistantSpeaker(ha, entity) if ha else SilentSpeaker()
+        room = playback.add_room(config, speaker)
+        if (volume := (await speaker.state()).get("volume")) is not None:
             room.volume = round(volume * 100)
-        host.add(room)
         print(f"{name}: uuid={room.uuid}", flush=True)
 
 
@@ -172,30 +159,31 @@ async def amain(args: argparse.Namespace) -> None:
             allowed=[ipaddress.ip_network(a, strict=False) for a in args.allow],
             enable_beacon=not args.no_discovery,
             enable_gdm=not args.no_discovery,
-            allow_sources=True,  # these rooms have audio, so they may lead
         ),
         listener=groups,
         log_hook=log,
     )
-    server = make_server(args, host.log)
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        try:
-            await add_rooms(args, host, server, folder)
-            await adopt_groups(host)
-            await server.start()
-            await host.start()
-            print(f"log: {log.path}\nType status or quit.", flush=True)
-            lines = await stdin_lines()
-            while await lines.get() not in (None, "quit", "exit"):
-                status(host)
-        finally:
-            for room in host.rooms.values():
-                await room.player.close()
-                if room.reporting:
-                    await room.report()  # the server should not think it plays on
-            await host.stop()
-            await server.stop()
-            log.close()
+    playback = Playback(
+        host,
+        make_server(args, host.log),
+        latency=args.latency,
+        reporting=args.report,
+        restart_after=args.restart_after,
+    )
+    try:
+        await playback.start()
+        await add_rooms(args, playback)
+        await adopt_groups(host)
+        await host.start()
+        print(f"log: {log.path}\nType status or quit.", flush=True)
+        lines = await stdin_lines()
+        while await lines.get() not in (None, "quit", "exit"):
+            status(host)
+    finally:
+        await playback.stop_playing()
+        await host.stop()
+        await playback.stop()
+        log.close()
 
 
 def main() -> None:

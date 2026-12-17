@@ -180,9 +180,11 @@ Playing through a Caldera node:
 
 ## Development
 
-The protocol code is in `custom_components/caldera_bridge/snapjack/`, and has no
-Home Assistant imports. `dev/fake_node.py` runs rooms from the command line,
-for exploring the protocol; it needs only Python 3.12.
+The code is in two parts: an emulator of Caldera nodes that works without Home Assistant, in
+[`snapjack/`](custom_components/caldera_bridge/snapjack/README.md), and the integration
+around it. See [dev/CONVENTIONS.md](dev/CONVENTIONS.md) for how we develop them.
+`dev/fake_node.py` runs rooms from the command line, for exploring the protocol; it needs
+only Python 3.12.
 
 Tests run in Docker, so you don't need Home Assistant's Python:
 

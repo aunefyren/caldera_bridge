@@ -8,8 +8,6 @@ speaker play that stream; its group plays along.
 from __future__ import annotations
 
 import asyncio
-import shutil
-import tempfile
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -45,7 +43,7 @@ from .const import (
     STREAM_LATENCY_SECONDS,
 )
 from .snapjack import RoomConfig
-from .snapjack.playback import STATION, Format, Player, PlayerRoom, StreamServer
+from .snapjack.playback import STATION, Format, Playback, PlayerRoom, StreamServer
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -112,8 +110,7 @@ class DirectBridge(Bridge):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Read the configuration; nothing is opened until async_start."""
         super().__init__(hass, entry)
-        self.server: StreamServer | None = None
-        self._folder: str | None = None
+        self.playback: Playback | None = None
         self._group_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ lifecycle
@@ -121,12 +118,8 @@ class DirectBridge(Bridge):
         return list(self.room_entities)
 
     async def _async_prepare(self, ip: str) -> None:
-        self.host.cfg.allow_sources = True  # these rooms have audio to share
-        self._folder = await self.hass.async_add_executor_job(
-            tempfile.mkdtemp, None, "caldera_bridge_"
-        )
         quality = self.entry.options.get(CONF_QUALITY)
-        self.server = StreamServer(
+        server = StreamServer(
             ip,
             int(self.entry.options.get(CONF_STREAM_PORT, DEFAULT_STREAM_PORT)),
             self.host.log,
@@ -134,30 +127,19 @@ class DirectBridge(Bridge):
             fmt=Format(96000, 24) if quality == QUALITY_HIGH else Format(),
             original=quality == QUALITY_ORIGINAL,
         )
-        await self.server.start()
+        self.playback = Playback(self.host, server, latency=STREAM_LATENCY_SECONDS)
+        await self.playback.start()
 
     def _add_room(self, eid: str, config: RoomConfig) -> PlayerRoom:
-        room = PlayerRoom(self.host, config, self._folder)
-        room.reporting = True
-        room.player = Player(
-            self.server,
-            MediaPlayerSpeaker(self, eid),
-            room.log,
-            on_change=lambda: self.host.changed("playback"),
-            latency=STREAM_LATENCY_SECONDS,
-        )
-        return self.host.add(room)
+        return self.playback.add_room(config, MediaPlayerSpeaker(self, eid))
 
     async def async_stop(self) -> None:
         """Stop playing, then close every port and delete the fetched tracks."""
-        for room in self.rooms.values():
-            await room.player.close()
-            await room.report()  # Plex should not think it plays on
+        if self.playback is not None:
+            await self.playback.stop_playing()
         await super().async_stop()
-        if self.server is not None:
-            await self.server.stop()
-        if self._folder is not None:
-            await self.hass.async_add_executor_job(shutil.rmtree, self._folder, True)
+        if self.playback is not None:
+            await self.playback.stop()
 
     async def async_media_player(self, service: str, eid: str, **data: Any) -> None:
         """Call a media player service and wait for it."""

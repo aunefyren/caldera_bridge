@@ -7,6 +7,7 @@ Assistant, so it can be probed on its own (see dev/player_probe.py).
 from .player import REPEAT_ALL, REPEAT_ONE, Player, Speaker
 from .plex import PlexServer
 from .room import PlayerRoom
+from .session import Playback
 from .stream import STATION, Format, Log, Stream, StreamServer, Track
 
 __all__ = [
@@ -15,6 +16,7 @@ __all__ = [
     "STATION",
     "Format",
     "Log",
+    "Playback",
     "Player",
     "PlayerRoom",
     "PlexServer",

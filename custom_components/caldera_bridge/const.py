@@ -23,9 +23,6 @@ QUALITY_CD = "cd"  # everything as 44.1 kHz, 16-bit
 QUALITY_HIGH = "high"  # everything as 96 kHz, 24-bit
 QUALITY_ORIGINAL = "original"  # each song's own sample rate, as 24-bit
 
-MESH_PORT_BASE = 1998
-COMPANION_PORT_BASE = 32500
-
 # After asking Home Assistant to regroup a speaker, ignore group changes reported
 # for it this long: its state may not show the new group yet.
 MEMBERSHIP_SETTLE_SECONDS = 5.0

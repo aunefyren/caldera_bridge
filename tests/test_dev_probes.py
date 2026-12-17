@@ -36,6 +36,7 @@ from snapjack.playback import (
     REPEAT_ALL,
     REPEAT_ONE,
     Format,
+    Playback,
     Player,
     PlexServer,
     Stream,
@@ -818,35 +819,32 @@ async def probe(socket_enabled, tmp_path) -> AsyncIterator[Probe]:
     logged: list[dict] = []
     groups = player_probe.SpeakerGroups()
     host = groups.host = MeshHost(
-        HostConfig(
-            ip=LOOPBACK, enable_beacon=False, enable_gdm=False, allow_sources=True
-        ),
+        HostConfig(ip=LOOPBACK, enable_beacon=False, enable_gdm=False),
         listener=groups,
         log_hook=logged.append,
     )
-    server = StreamServer(LOOPBACK, 0, host.log)
+    playback = Playback(host, StreamServer(LOOPBACK, 0, host.log))
+    await playback.start()
     for name in ("One", "Two"):
         args = SimpleNamespace(
             dry_run=True,
             room=[name],
-            report=True,
             state_dir=str(tmp_path / "state"),
             port=free_port(),
             companion_port=free_port(),
-            latency=0.0,
-            restart_after=None,
         )
-        await player_probe.add_rooms(args, host, server, str(tmp_path))
-    await server.start()
+        await player_probe.add_rooms(args, playback)
     await host.start()
     try:
         yield Probe(plex, host, logged)
     finally:
-        for room in host.rooms.values():
-            await room.player.close()
+        await playback.stop_playing()
         await host.stop()
-        await server.stop()
+        await playback.stop()
         plex_server.close()
+    assert not await asyncio.to_thread(Path(playback.folder).exists)
+    with pytest.raises(OSError):
+        await asyncio.open_connection(LOOPBACK, playback.server.port)
     assert plex.tokens == {TOKEN.lower()}
     assert not any("token" in request.lower() for request in plex.requests)
     assert TOKEN not in json.dumps(logged, default=str)

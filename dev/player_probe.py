@@ -64,7 +64,9 @@ class SpeakerGroups:
                     if leader is None:
                         await room.player.speaker.unjoin()
                     else:
-                        room.player.stop()  # it plays the leader's audio from now on
+                        # Finish stopping first: afterwards it would stop the group.
+                        room.player.stop()
+                        await room.player.settle()
                         await leader.player.speaker.join([entity])
                     room.log("speaker_grouped", leader=leader and leader.name)
                 except (OSError, ValueError) as err:

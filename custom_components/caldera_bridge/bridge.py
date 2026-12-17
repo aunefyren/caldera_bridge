@@ -1,5 +1,8 @@
 """Connect virtual rooms in the Caldera mesh to Home Assistant media players.
 
+This is the bridge that plays through a Caldera node; see direct.py for the one that
+plays on the speakers itself.
+
 Every player is a room in Plexamp. The anchor's room passes playback through to
 the real Caldera node (which plays into the anchor) and leads the groups, so each
 slider in Plexamp is the volume of a real speaker.
@@ -104,8 +107,8 @@ class Bridge:
         """Read the configuration; nothing is opened until async_start."""
         self.hass = hass
         self.entry = entry
-        self.node_uuid: str = entry.data[CONF_NODE_UUID]
-        self.anchor: str = entry.options[CONF_ANCHOR]
+        self.node_uuid: str = entry.data.get(CONF_NODE_UUID, "")
+        self.anchor: str = entry.options.get(CONF_ANCHOR, "")
         self.room_entities: list[str] = list(entry.options[CONF_ROOMS])
         self.anchor_room: Room | None = None
         self.host: MeshHost | None = None
@@ -122,31 +125,29 @@ class Bridge:
     async def async_start(self) -> None:
         """Open the rooms' ports and start following their players."""
         ip, networks = await async_local_address(self.hass)
-        players = [*self.room_entities, self.anchor]
+        players = self._players()
         identities = new_identities(self.entry.data.get(CONF_IDENTITIES, {}), players)
         if identities != self.entry.data.get(CONF_IDENTITIES):
             self.hass.config_entries.async_update_entry(
                 self.entry, data={**self.entry.data, CONF_IDENTITIES: identities}
             )
         self.host = self._create_host(HostConfig(ip=ip, allowed=networks))
+        await self._async_prepare(ip)
         for eid in players:
             ident = identities[eid]
-            room = self.host.add_room(
+            room = self._add_room(
+                eid,
                 RoomConfig(
                     name=self._name(eid),
                     uuid=ident["uuid"],
                     machine_id=ident["machine_id"],
                     mesh_port=ident["mesh_port"],
                     companion_port=ident["companion_port"],
-                    # The anchor's room plays through the Caldera node.
-                    upstream=Upstream(uuid=self.node_uuid)
-                    if eid == self.anchor
-                    else None,
-                )
+                ),
             )
             self.rooms[eid] = room
             self.entity_of[room.uuid] = eid
-        self.anchor_room = self.rooms[self.anchor]
+        self.anchor_room = self.rooms.get(self.anchor)
         await self.host.start()
         self._unsub = async_track_state_change_event(
             self.hass, players, self._async_state_changed
@@ -154,15 +155,28 @@ class Bridge:
         for eid in players:
             await self._async_sync_room(eid)
         _LOGGER.debug(
-            "Started %d rooms on %s for Caldera node %s",
+            "Started %d rooms on %s, playing %s",
             len(self.rooms),
             ip,
-            self.node_uuid,
+            f"through {self.node_uuid}" if self.node_uuid else "directly",
         )
 
     def _create_host(self, cfg: HostConfig) -> MeshHost:
         """Create the mesh host (a seam for tests)."""
         return MeshHost(cfg, listener=self)
+
+    def _players(self) -> list[str]:
+        """Return every player that gets a room."""
+        return [*self.room_entities, self.anchor]
+
+    async def _async_prepare(self, ip: str) -> None:
+        """Set up what the rooms need, before they are created."""
+
+    def _add_room(self, eid: str, config: RoomConfig) -> Room:
+        """Create a player's room; the anchor's plays through the Caldera node."""
+        if eid == self.anchor:
+            config.upstream = Upstream(uuid=self.node_uuid)
+        return self.host.add_room(config)
 
     async def async_stop(self) -> None:
         """Close every port before the entry unloads."""

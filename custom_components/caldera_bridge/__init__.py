@@ -1,4 +1,4 @@
-"""Caldera Bridge: group Home Assistant speakers with a Caldera node in Plexamp."""
+"""Caldera Bridge: play to and group Home Assistant speakers in Plexamp."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
 from .bridge import Bridge
+from .const import CONF_MODE, MODE_DIRECT
+from .direct import DirectBridge
 
 type CalderaBridgeConfigEntry = ConfigEntry[Bridge]
 
@@ -15,7 +17,8 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: CalderaBridgeConfigEntry
 ) -> bool:
     """Start the virtual rooms."""
-    bridge = Bridge(hass, entry)
+    direct = entry.data.get(CONF_MODE) == MODE_DIRECT
+    bridge = DirectBridge(hass, entry) if direct else Bridge(hass, entry)
     try:
         await bridge.async_start()
     except OSError as err:

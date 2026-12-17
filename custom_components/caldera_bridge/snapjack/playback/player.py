@@ -255,6 +255,18 @@ class Player:
             self._speaker("stop", self.speaker.stop)
         self.on_change()
 
+    def stop_quietly(self) -> None:
+        """Stop without telling the speaker, which plays something else now."""
+        self.mode = "stopped"
+        self._start_at = (self.track, 0)
+        self._drop_stream()
+        self._spawn(self._remove_replaced())
+        self.on_change()
+
+    async def settle(self) -> None:
+        """Wait until the speaker has had every command given so far."""
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
     async def close(self) -> None:
         self.stop()
         if self._watcher:

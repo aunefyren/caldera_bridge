@@ -1,7 +1,28 @@
 # Caldera Bridge
 
-A Home Assistant integration that lets Plexamp group your Home Assistant speakers
-with a [Caldera Music](https://github.com/aunefyren/caldera-docker) node.
+A Home Assistant integration that shows your Home Assistant speakers in Plexamp, to
+play to and to group. It works in one of two ways, which you choose during setup:
+
+- **Directly on the speakers.** You can cast to any speaker, and any speaker can lead a
+  group. The bridge fetches the music from your Plex server and plays it on the speakers.
+  No other hardware is needed.
+- **Through a [Caldera Music](https://github.com/aunefyren/caldera-docker) node.** The
+  node plays into one speaker, which shares its audio with the others.
+
+## Playing directly
+
+The bridge joins the songs of the queue into one continuous stream, so there are no gaps
+between them, and Home Assistant tells the speaker to play it. Everything is converted to
+44.1 kHz, 16-bit FLAC. The speakers never see your Plex token. What you play is reported
+to the Plex server, as from any other player.
+
+Play, seek and skip take 2 to 3 seconds to be heard, because the speaker buffers first.
+Grouping uses the speakers' own grouping in Home Assistant, so only speakers that can be
+grouped there can be grouped in Plexamp.
+
+This is new. It has been tried with Bluesound/BluOS speakers only.
+
+## Playing through a Caldera node
 
 Each speaker you choose shows up in Plexamp as a Caldera player, and so does the
 *anchor*: the speaker that plays the Caldera node's audio, such as the amplifier
@@ -21,7 +42,7 @@ It works the other way too: grouping a speaker with the anchor in Home Assistant
 ticks it in Plexamp, its volume follows, and an unavailable speaker disappears
 from Plexamp.
 
-The bridge does not carry audio. The anchor shares its audio with the group, so
+Here the bridge does not carry audio. The anchor shares its audio with the group, so
 the anchor's integration must be able to group the speakers and share what it
 plays. Bluesound/BluOS speakers can share an input, for example with
 [Bluesound Alt](https://github.com/aunefyren/bluesound_alt).
@@ -31,7 +52,7 @@ plays. Bluesound/BluOS speakers can share an input, for example with
 - Caldera Music 1.1.0. The mesh protocol is undocumented; it was observed on
   1.1.0 with Plexamp 4.75 on iOS (see [FINDINGS.md](FINDINGS.md)), and other
   versions may differ.
-- Home Assistant on the same LAN as the Caldera node, with **host networking**
+- Home Assistant on the same LAN as the speakers and any Caldera node, with **host networking**
   (in Docker: `network_mode: host`). Discovery uses multicast and Plex GDM, and
   the Caldera node and Plexamp connect in to each room. Docker bridge networks,
   Docker Desktop and WSL do not work.
@@ -39,7 +60,9 @@ plays. Bluesound/BluOS speakers can share an input, for example with
 - Free ports: UDP 44201 (Caldera discovery) and 32412 (Plex GDM), and for each
   speaker a TCP port from 1998 upwards and one from 32500 upwards. Home Assistant
   cannot run on the Caldera node's own host, which uses the same ports.
-- An anchor speaker whose integration supports grouping.
+- To play directly: speakers that can play audio from a web address, and a free TCP port
+  on Home Assistant that they can reach (8099 unless you change it).
+- To play through a node: an anchor speaker whose integration supports grouping.
 
 ## Installation
 
@@ -51,13 +74,15 @@ By hand: copy `custom_components/caldera_bridge` into your Home Assistant
 
 ## Setup
 
-1. **Settings → Devices & services → Add integration → Caldera Bridge.** It
-   listens for Caldera nodes for a few seconds.
-2. Choose the **Caldera node**, the **anchor speaker** that plays its audio, and
-   the **speakers to offer in Plexamp**.
+1. **Settings → Devices & services → Add integration → Caldera Bridge**, and choose how
+   to play.
+2. Directly: choose the **speakers to offer in Plexamp**. Through a node: the bridge
+   listens for Caldera nodes for a few seconds; then choose the **Caldera node**, the
+   **anchor speaker** that plays its audio, and the **speakers to offer in Plexamp**.
 3. Restart Plexamp. It only groups players it has seen since it started.
 
-Change the anchor and speakers later under **Configure**. Each speaker keeps its
+Change the speakers later under **Configure**, and the way to play under
+**Reconfigure**. Each speaker keeps its
 identity and ports, so Plexamp knows it after a restart.
 
 ## Hiding the Caldera node's own player
@@ -118,6 +143,12 @@ again. Afterwards, check that the Caldera container still reports `healthy`
 uses the loopback rule. See FINDINGS.md for how this was tested.
 
 ## Limitations
+
+Playing directly:
+
+- Volume levelling and fades are not supported.
+
+Playing through a Caldera node:
 
 - Cast to the anchor. Casting to one of the other speakers directly is not
   supported: it is listed but does nothing.

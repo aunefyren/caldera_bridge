@@ -321,10 +321,11 @@ class PlayerRoom(Room):
             self.log("cast_failed", error=repr(err))
             return
         try:
-            if self.membership:  # cast to it alone, so take it out of its group
-                await self.leave()
+            # Cast to it alone, so take it out of the group it is in.
             await self.player.speaker.stand_alone()
-        except (OSError, ValueError) as err:
+            if self.membership:
+                await self.leave()
+        except Exception as err:  # whatever the speaker raises; try to play
             self.log("speaker_ungroup_failed", error=repr(err))
         if cast != self._cast:
             return  # something newer was cast, or playback was stopped

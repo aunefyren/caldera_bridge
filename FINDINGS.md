@@ -523,7 +523,7 @@ for any stream, Sonos only for share links. Fitting one brand's display is for i
 integration: aunefyren/bluesound_alt#26.
 
 ## Original quality (2026-12-17, issue #2)
-Not yet tried on a real speaker. What was decided, and what was measured without one:
+What was decided, and what was measured without a speaker:
 
 - A stream has one format. When the next song has another, the stream ends with its usual
   10 s of silence, and the player starts a new one when the old song has been heard.
@@ -548,6 +548,15 @@ as fast as possible in Docker on a 16-core PC. A Home Assistant host will need m
 | 96 kHz / 24-bit | 1.3% | 1.3 | 2.1% | 4.5 |
 | 192 kHz / 24-bit | 1.9% | 1.3 | 4.9% | 9.0 |
 
-Open: the real length of the gap at a format change, and whether the 1.8 s from first byte to
-sound also holds at high sample rates. If it is longer there, the switch cuts off the end of
-the song before it.
+### Fifth beta on the user's speakers (2026-12-17)
+- Works (user), with a definite gap when the format changes. Its length was not measured.
+- **A speaker buffered once, about 10 s before a song change. Cause unknown.** In a test on
+  loopback the bridge stayed 30 s ahead across changes between and within formats. Suspected:
+  when a song is joined, some 30 s before it is heard, the one after it is downloaded from Plex
+  at full speed, which may starve the stream. `stream_behind` and `downloaded` in the log, and
+  in the diagnostics, should show whether it is so.
+- Home Assistant warned that certificates were read in its event loop when something was cast.
+  They are now read in the thread of the first request.
+
+Open: whether the 1.8 s from first byte to sound also holds at high sample rates. If it is
+longer there, the switch cuts off the end of the song before it.

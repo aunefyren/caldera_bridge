@@ -26,6 +26,7 @@ Log = Callable[..., None]
 CHUNK = 16384
 METAINT = 16000  # bytes of audio between two places for song details
 STATION = "Plexamp"  # the name of every stream, which stays while the songs change
+BEHIND = 10.0  # seconds of audio in hand below which a speaker may run out
 MAX_FAILURES = 5  # unplayable tracks in a row before giving up
 # The sample rates sent as they are; players in general support no others.
 RATES = (44100, 48000, 88200, 96000, 176400, 192000)
@@ -157,6 +158,7 @@ class Render:
         self.music_end: int | None = None  # frames, once this stream's last track is in
         self.fed = False  # everything has been handed over, the silence too
         self.closed_at: float | None = None  # monotonic
+        self._well_ahead = False
 
     async def feed(self, encoder: asyncio.StreamWriter) -> None:
         """Decode the tracks back to back into the encoder."""
@@ -203,6 +205,11 @@ class Render:
         """Hand over whole frames, no further ahead than the server allows."""
         fmt, limit = self.stream.fmt, self.stream.server.ahead
         ahead = self.frames / fmt.rate - (time.monotonic() - started)
+        if ahead > 2 * BEHIND:
+            self._well_ahead = True
+        elif ahead < BEHIND and self._well_ahead:  # also after a pause
+            self._well_ahead = False
+            self.stream.server.log("stream_behind", ahead=round(ahead, 1))
         if ahead > limit:
             await asyncio.sleep(ahead - limit)
         encoder.write(data)

@@ -15,9 +15,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.parse import parse_qsl, urlencode, urlsplit
+import urllib.request
 from xml.etree import ElementTree
 
 import pytest
@@ -33,11 +36,13 @@ from snapjack.playback import (
     REPEAT_ONE,
     Format,
     Player,
+    PlexServer,
     Stream,
     StreamServer,
     Track,
     player as playback_player,
     room as playback_room,
+    stream as playback_stream,
 )
 from snapjack.playback.stream import sent_bits, sent_rate
 from snapjack.proxy import http_get
@@ -817,6 +822,35 @@ async def test_queue_that_fills_up_later(probe, monkeypatch) -> None:
     await probe.cast()
     await wait_for(lambda: len(probe.one.player.tracks) == 80)
     await wait_for(lambda: len(probe.one.player.tracks) == 120)
+
+
+async def test_certificates_are_read_in_a_thread(probe) -> None:
+    """Home Assistant warns when its event loop waits for the disk."""
+    threads, build = [], urllib.request.build_opener
+
+    def build_opener(*handlers):
+        threads.append(threading.get_ident())
+        return build(*handlers)
+
+    query = {"address": LOOPBACK, "port": str(probe.plex.port), "token": TOKEN}
+    with patch("urllib.request.build_opener", build_opener):
+        plex = PlexServer(query, "id", "Room", lambda *_a, **_k: None)
+        await plex.read_queue(1, 200)
+    assert len(threads) == 1
+    assert threads[0] != threading.get_ident()
+
+
+async def test_stream_behind(server, tmp_path) -> None:
+    """It is logged when a speaker's audio is running out, once each time."""
+    events = []
+    server.log = lambda kind, **fields: events.append((kind, fields))
+    stream = add(server, [local_track(tone(tmp_path / "a.flac", 1), 1)])
+    render = playback_stream.Render(stream, LOOPBACK)
+    encoder = SimpleNamespace(write=lambda _data: None, drain=lambda: asyncio.sleep(0))
+    for ahead in (5, 25, 8, 6, 25, 9):  # the first is only the start
+        render.frames = ahead * RATE
+        await render._write(b"", encoder, time.monotonic())
+    assert [fields["ahead"] for _kind, fields in events] == [8.0, 9.0]
 
 
 async def test_cut_download_is_completed(probe) -> None:

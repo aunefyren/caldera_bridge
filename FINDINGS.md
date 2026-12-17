@@ -660,3 +660,12 @@ our own traffic yet. [dev/CALDERA-FEATURES.md](dev/CALDERA-FEATURES.md) compares
 `/api/prefs` (read and change settings), `/api/prefs/schema`, `/api/prefs/options`,
 `/api/cache/clear`, `/library/levels`, `/system/checkForUpdates`, `/system/updateSoftware`, and
 `/player/visualizer/` with `next`, `previous`, `random`, `setPreset`, `presets` and `state`.
+
+### Equaliser test with silent rooms (2026-12-17, 20:15)
+Plexamp 4.75 on the phone, an album cast to a silent room and played for 55 s (seen in traffic).
+
+- **No equaliser command arrived**, only `createPlayQueue`, `setParameters?volume=` and polls. The
+  user was asked to turn the equaliser on, but where they found it in Plexamp is not recorded.
+- An earlier try at 20:07 says nothing about the equaliser, as no music was cast to the room.
+- Not tested: a real node, or a room that announces `hasEqualizer`. Which number in `filters` is
+  which type is still unknown.

@@ -13,7 +13,8 @@ and is unconfirmed, *website* is Caldera's own description. Details are in
 1. **Volume levelling.** Useful on every speaker. First check that Plex sends a gain for the
    tracks of a queue.
 2. **Play/pause in one command.** Small: we announce `playPause`, but ignore it.
-3. **Equaliser**, once a test shows how Plexamp uses it.
+
+The equaliser waits: in a test, Plexamp sent nothing for it to a room of ours.
 
 ## Control
 
@@ -30,8 +31,8 @@ and is unconfirmed, *website* is Caldera's own description. Details are in
 | `timeline/poll` | traffic | Yes | Yes | - | Done |
 | `timeline/subscribe`, `unsubscribe` | program | Answered, but nothing is sent | Plexamp polls instead | Medium | Skip unless another app needs it |
 | Progress and history reported to Plex | traffic | Yes | Yes | - | Done |
-| Equaliser of this player: `setEqualizerEnabled`, `Gain`, `Bands` | program | Answered, but ignored | Probably | Medium | Build after a test |
-| Equaliser of a grouped player: `setSinkEqualizer...` and its mesh messages | program | Ignored | Probably | Medium | Build with the one above |
+| Equaliser of this player: `setEqualizerEnabled`, `Gain`, `Bands` | program | Answered, but ignored | Nothing sent in a test | Medium | Wait until Plexamp is seen to use it |
+| Equaliser of a grouped player: `setSinkEqualizer...` and its mesh messages | program | Ignored | Unknown | Medium | Wait, as above |
 | Capabilities: `hasEqualizer`, `sinkOnly` | program | Sends `null` | Unknown | Small | Test |
 
 ## Sound
@@ -74,8 +75,8 @@ Not parts of being a player that Plexamp needs. Skip them all; Home Assistant co
 
 Ask before each one.
 
-1. Group a room with the real node, open the equaliser in Plexamp and change each control. Our log
-   shows the routes and messages as unknown, and with them the numbers used in `filters`.
+1. Change each equaliser control in Plexamp for the real node, to see whether it sends them there.
+   A silent room of ours got none. Steps, part B: [EQUALIZER-TEST.md](EQUALIZER-TEST.md).
 2. Announce `hasEqualizer` as true and then false, and see what Plexamp shows. Then `sinkOnly`.
 3. Cast with the bridge and read the queue's answer from Plex: which gain and loudness does it give?
 4. Capture everything the real node sends to a grouped room's address, to see whether audio comes to

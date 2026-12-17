@@ -893,6 +893,17 @@ async def test_cast_plays_the_queue(probe) -> None:
     assert (await probe.timeline()).get("state") == "stopped"
 
 
+async def test_equalizer_is_logged(probe) -> None:
+    """The log tells what Plexamp sends for functions that we do not have."""
+    await probe.cast()
+    query = {"bands": "100,3.5,1.41", "filters": "1"}
+    await probe.send("setEqualizerBands", **query)
+    logged = [rec for rec in probe.logged if rec["kind"] == "UNKNOWN_COMMAND"]
+    assert [(rec["command"], rec["query"]) for rec in logged] == [
+        ("setEqualizerBands", query)
+    ]
+
+
 async def test_paused_cast(probe) -> None:
     """Paused music moved to this player waits where it was."""
     await probe.cast(

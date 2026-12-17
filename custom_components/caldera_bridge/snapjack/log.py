@@ -60,11 +60,17 @@ class JsonlLog:
         self.path = os.path.join(log_dir, f"{slug}-{stamp}.jsonl")
         self._file = open(self.path, "a", encoding="utf-8")  # noqa: SIM115
         self.echo = echo
+        self._rejected: set[tuple[Any, ...]] = set()
 
     def __call__(self, rec: dict[str, Any]) -> None:
         line = json.dumps(rec, default=str, ensure_ascii=False)
         self._file.write(line + "\n")
         self._file.flush()
+        if rec.get("kind") == "rejected":  # others may try every few seconds
+            who = (rec.get("room"), rec.get("service"), rec.get("ip"))
+            if who in self._rejected:
+                return
+            self._rejected.add(who)
         if self.echo and rec.get("kind") not in self.QUIET:
             print(line if len(line) < 400 else line[:400] + "…", flush=True)
 

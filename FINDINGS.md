@@ -573,7 +573,19 @@ as fast as possible in Docker on a 16-core PC. A Home Assistant host will need m
   with 19 s of that still to play, **BluOS fetched the same stream again**, and buffered.
 - So the 10 s of silence (third beta) kept BluOS from its own queue, but not from this. It must
   affect every change of format, and the end of a queue, not only "Play next".
-- The silence now goes on until the player has replaced or stopped the stream.
+- The silence now goes on until the player has replaced or stopped the stream. PASS in the
+  eighth beta (user): the buffering is gone.
+
+### Shuffle on the last song (2026-12-17, fix not tried live)
+- User: shuffle while the last song of a playlist plays mostly leaves Up Next empty. Turning it
+  off can fill it again, and "Play next" then cleared it.
+- The server does the shuffling. In the one recorded case, on the first of 123 songs, the song
+  stayed first, and the next one had an item ID that was not in the queue before. What the
+  server does on the last song is not known; `queue_changed` in the log now tells.
+- In Plexamp itself, shuffle on the last song fills the queue with the rest of the playlist (user).
+  So the bridge now moves the current song to the start of the queue before it asks for a shuffle:
+  `PUT /playQueues/<queue>/items/<item>/move`, as python-plexapi does it.
+- Not explained: why "Play next" cleared the queue.
 
 ### High quality: one format for all (2026-12-17)
 Asked for by the user, as their playlists mix sample rates: everything as 96 kHz, 24-bit, in one

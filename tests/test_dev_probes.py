@@ -690,6 +690,7 @@ class FakePlex:
     port: int = 0
     order: list[int] = field(default_factory=lambda: [1, 2, 3])
     shuffled: bool = False
+    can_move: bool = True
     window: int = 50  # what it sends of a long queue when not asked for more
     caps: list[int] = field(default_factory=list)  # limits for the next answers
     cuts: int = 0  # how many file downloads to break off half way
@@ -733,9 +734,16 @@ class FakePlex:
         body, status = b"", "200 OK"
         if url.path == "/:/timeline":
             self.reports.append(query)
-        elif method == "PUT":
+        elif method == "PUT" and url.path.endswith("/move"):
+            if self.can_move:
+                item = int(url.path.split("/")[-2]) - 500
+                self.order = [item, *(n for n in self.order if n != item)]
+            else:
+                status = "404 Not Found"
+        elif method == "PUT":  # the first one stays when the others are shuffled
             self.shuffled = url.path.endswith("/shuffle")
-            self.order = [3, 2, 1] if self.shuffled else [1, 2, 3]
+            first, *others = self.order
+            self.order = [first, *others[::-1]] if self.shuffled else [1, 2, 3]
         elif url.path.startswith("/playQueues"):
             cap = self.caps.pop(0) if self.caps else 1000
             queue = self.queue(min(cap, int(query.get("window", self.window))))
@@ -904,9 +912,12 @@ async def test_shuffle_repeat_and_refresh(probe) -> None:
     await wait_for(lambda: player.state == "playing")
     current = player.track
     await probe.send("setParameters", shuffle="1")
-    await wait_for(lambda: probe.queue_ids() == [503, 502, 501])
+    await wait_for(lambda: probe.queue_ids() == [502, 503, 501])
     assert player.track is current
     assert (await probe.timeline()).get("shuffle") == "1"
+    (change,) = [r for r in probe.logged if r["kind"] == "queue_changed"]
+    places = ("index", "selected", "known", "same_start", "before")
+    assert [change[name] for name in places] == [0, 0, 3, 0, 3]
     await probe.send("setParameters", shuffle="0", repeat="2")
     await wait_for(lambda: probe.queue_ids() == [501, 502, 503])
     timeline = await probe.timeline()
@@ -917,6 +928,27 @@ async def test_shuffle_repeat_and_refresh(probe) -> None:
     await wait_for(lambda: probe.queue_ids() == [501, 502, 504, 503])
     assert player.track is current
     assert not any("failed" in record["kind"] for record in probe.logged)
+
+
+async def test_shuffle_on_the_last_track(probe) -> None:
+    """The others follow the last track, as when shuffling in Plexamp itself."""
+    player = probe.one.player
+    await probe.cast()
+    await wait_for(lambda: player.state == "playing")
+    await probe.send("skipTo", playQueueItemID="503")
+    await wait_for(lambda: player.state == "playing" and player.position()[0] == 2)
+    current, stream = player.track, player.stream
+    await probe.send("setParameters", shuffle="1")
+    await wait_for(lambda: probe.queue_ids() == [503, 502, 501])
+    assert (player.track, player.stream) == (current, stream)  # not interrupted
+    assert player.next_after(current) is player.tracks[1]
+
+    await probe.send("setParameters", shuffle="0")
+    await wait_for(lambda: probe.queue_ids() == [501, 502, 503])
+    probe.plex.can_move = False  # then it shuffles without
+    await probe.send("setParameters", shuffle="1")
+    await wait_for(lambda: probe.queue_ids() == [501, 503, 502])
+    assert any(record["kind"] == "move_failed" for record in probe.logged)
 
 
 async def test_long_queue(probe) -> None:

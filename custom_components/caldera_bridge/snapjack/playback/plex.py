@@ -95,10 +95,15 @@ class PlexServer:
 
     async def shuffle(self, queue_id: Any, on: bool) -> None:
         """Let the server reorder the queue, so every Plex app sees the same."""
-        action = "shuffle" if on else "unshuffle"
+        await self._put(f"/playQueues/{queue_id}/{'shuffle' if on else 'unshuffle'}")
 
+    async def move_first(self, queue_id: Any, item_id: Any) -> None:
+        """Move an item to the start of the queue."""
+        await self._put(f"/playQueues/{queue_id}/items/{item_id}/move")
+
+    async def _put(self, path: str) -> None:
         def run() -> None:
-            with self._open(f"/playQueues/{queue_id}/{action}", "PUT") as response:
+            with self._open(path, "PUT") as response:
                 response.read()
 
         await asyncio.to_thread(run)

@@ -40,11 +40,12 @@ from .const import (
     CONF_STREAM_PORT,
     DEFAULT_STREAM_PORT,
     MEMBERSHIP_SETTLE_SECONDS,
+    QUALITY_HIGH,
     QUALITY_ORIGINAL,
     STREAM_LATENCY_SECONDS,
 )
 from .snapjack import RoomConfig
-from .snapjack.playback import STATION, Player, PlayerRoom, StreamServer
+from .snapjack.playback import STATION, Format, Player, PlayerRoom, StreamServer
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -124,12 +125,14 @@ class DirectBridge(Bridge):
         self._folder = await self.hass.async_add_executor_job(
             tempfile.mkdtemp, None, "caldera_bridge_"
         )
+        quality = self.entry.options.get(CONF_QUALITY)
         self.server = StreamServer(
             ip,
             int(self.entry.options.get(CONF_STREAM_PORT, DEFAULT_STREAM_PORT)),
             self.host.log,
             ffmpeg=get_ffmpeg_manager(self.hass).binary,
-            original=self.entry.options.get(CONF_QUALITY) == QUALITY_ORIGINAL,
+            fmt=Format(96000, 24) if quality == QUALITY_HIGH else Format(),
+            original=quality == QUALITY_ORIGINAL,
         )
         await self.server.start()
 

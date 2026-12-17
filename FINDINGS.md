@@ -527,8 +527,9 @@ What was decided, and what was measured without a speaker:
 
 - A stream has one format. When the next song has another, the stream ends with its usual
   10 s of silence, and the player starts a new one when the old song has been heard.
-- Lossy songs have no bit depth. They are sent as 16-bit at their own sample rate, so they
-  share a stream with CD-quality songs.
+- Everything is sent as 24-bit at its own sample rate (since beta.8), so only a change of
+  sample rate needs a new stream. 16-bit songs fit in 24 bits unchanged, and FLAC takes hardly
+  more room for them (1.40 against 1.37 Mbit/s). Lossy songs have no bit depth of their own.
 - The limit is 192 kHz and 24-bit. Higher rates are halved until they fit (DSD becomes
   176.4 kHz); rates that players may not know become 44.1 kHz.
 - Nothing is adapted to the speaker: Home Assistant does not tell what one can play. For
@@ -573,6 +574,18 @@ as fast as possible in Docker on a 16-core PC. A Home Assistant host will need m
 - So the 10 s of silence (third beta) kept BluOS from its own queue, but not from this. It must
   affect every change of format, and the end of a queue, not only "Play next".
 - The silence now goes on until the player has replaced or stopped the stream.
+
+### High quality: one format for all (2026-12-17)
+Asked for by the user, as their playlists mix sample rates: everything as 96 kHz, 24-bit, in one
+stream. 96 and not 192 kHz, since more speakers can play it and it takes half the data.
+
+Measured by sending tones through the stream, and with the noise used for the table above:
+
+- No samples are added or lost. Treble is unchanged up to 19 kHz, and 0.5 dB down at 20 kHz.
+- Each song is converted on its own, which leaves a trace at a join: 0.1 ms, 2% of the level of
+  a 440 Hz tone. CD quality does the same to 48 kHz songs, at 0.3%. Songs that already have the
+  stream's sample rate have none. Whether it can be heard in music has not been tested.
+- 1.7-2.3% of one core and 3.7-4.5 Mbit/s at most, whatever the source.
 
 Open: whether the 1.8 s from first byte to sound also holds at high sample rates. If it is
 longer there, the switch cuts off the end of the song before it.

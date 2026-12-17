@@ -15,17 +15,21 @@ The bridge joins the songs of the queue into one continuous stream, so there are
 between them, and Home Assistant tells the speaker to play it. The speakers never see your
 Plex token. What you play is reported to the Plex server, as from any other player.
 
-The audio is sent as FLAC, in one of two qualities:
+The audio is sent as FLAC, in one of three qualities:
 
 | Setting | Sent as | Gaps |
 |---|---|---|
 | **CD quality** (default) | 44.1 kHz, 16-bit, whatever the song is | Never |
-| **Original quality** | The song's own sample rate and bit depth, up to 192 kHz and 24-bit | About 2 seconds when the format changes from one song to the next |
+| **High quality** | 96 kHz, 24-bit, whatever the song is | Never |
+| **Original quality** | The song's own sample rate, up to 192 kHz, as 24-bit | About 2 seconds when the sample rate changes from one song to the next |
 
-With original quality, lossless stereo songs reach the speaker bit for bit, so choose it only
-if all your speakers can play the formats you have. Most albums have one format throughout,
-and play without gaps. MP3, AAC and other lossy songs are sent as 16-bit. Sample rates above
-192 kHz, and DSD, are converted down; unusual ones below it become 44.1 kHz.
+High quality suits playlists that mix CD-quality and high-resolution songs. It does not make
+a song better than its file, and uses more of your network than CD quality. With original
+quality, lossless stereo songs of up to 24 bits reach the speaker unchanged: 16-bit songs fit
+in 24 bits as they are. Most albums have one sample rate throughout, and play without gaps.
+Rates above 192 kHz, and DSD, are converted down; unusual ones below it become 44.1 kHz.
+
+Choose high or original quality only if all your speakers can play those sample rates.
 
 To the speaker it is one long stream, like a web radio station called Plexamp. The artist,
 title and cover of each song are sent the way web radio does, for speakers that can show

@@ -4,7 +4,7 @@ Each track is decoded to PCM by its own ffmpeg, the PCM is written back to back 
 one encoder, and the encoder's output is the HTTP response. ffmpeg trims MP3 padding
 while decoding; for AAC it leaves the end padding in (20 ms on a test file), so that
 is cut here from the length in the MP4 container. A stream has one format, so when
-the original quality is kept, it ends where the next track has another. The speaker
+the original sample rate is kept, it ends where the next track has another. The speaker
 only ever sees /stream/<random id>; where the audio came from stays here.
 """
 
@@ -380,7 +380,7 @@ class StreamServer:
     ) -> None:
         self.ip, self.port, self.log = ip, port, log
         self.fmt, self.ffmpeg = fmt or Format(), ffmpeg
-        self.original = original  # keep each track's own rate and bits, not fmt's
+        self.original = original  # keep each track's own rate, not fmt's, in 24 bits
         self.ahead = ahead  # seconds of audio to send ahead of real time
         self.tail = tail  # seconds of silence after the last track; tests end it
         self.streams: dict[str, Stream] = {}
@@ -397,14 +397,18 @@ class StreamServer:
             await self.remove(stream)
 
     async def format_of(self, track: Track) -> Format | None:
-        """Return the format to send a track in, None if its file tells nothing."""
+        """Return the format to send a track in, None if its file tells nothing.
+
+        Always 24 bits with the original rate: 16 bits fit in them unchanged, and a
+        change between the two needs no new stream.
+        """
         if not self.original:
             return self.fmt
         info = await probe(self.ffmpeg, await track.path())
         audio = (info.get("streams") or [{}])[0]
         if not (rate := int(audio.get("sample_rate") or 0)):
             return None
-        return replace(self.fmt, rate=sent_rate(rate), bits=sent_bits(audio))
+        return replace(self.fmt, rate=sent_rate(rate), bits=24)
 
     def add(
         self,
@@ -556,18 +560,6 @@ def sent_rate(rate: int) -> int:
     while rate > RATES[-1]:
         rate //= 2
     return rate if rate in RATES else RATES[0]
-
-
-def sent_bits(audio: dict[str, Any]) -> int:
-    """Return 24 for a lossless track of more than 16 bits, else 16.
-
-    ffprobe gives no bit depth for lossy audio. That is sent as 16 bits, so it
-    shares a stream with CD-quality tracks.
-    """
-    if audio.get("codec_name", "").startswith(("dsd", "dst")):
-        return 24  # one bit, at a rate that makes up for it
-    names = ("bits_per_raw_sample", "bits_per_sample")  # which one depends on the codec
-    return 24 if max(int(audio.get(name) or 0) for name in names) > 16 else 16
 
 
 async def probe(ffmpeg: str, path: str) -> dict[str, Any]:

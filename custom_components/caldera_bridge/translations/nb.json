@@ -27,7 +27,7 @@
         },
         "data_description": {
           "rooms": "Høyttalere som kan spille lyd fra en nettadresse. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her.",
-          "quality": "Original beholder samplingsfrekvensen og bitdybden til hver sang. Det blir en pause på omtrent 2 sekunder når de endrer seg fra én sang til den neste, og høyttalerne må støtte dem, opptil 192 kHz og 24-bit. CD-kvalitet gjør alt om til 44,1 kHz, 16-bit, og har aldri pauser.",
+          "quality": "CD-kvalitet gjør alt om til 44,1 kHz, 16-bit, og fungerer med de fleste høyttalere. Høy kvalitet gjør alt om til 96 kHz, 24-bit. Ingen av dem har pauser. Original kvalitet beholder samplingsfrekvensen til hver sang, opptil 192 kHz, med en pause på omtrent 2 sekunder når den endrer seg fra én sang til den neste. Alle høyttalerne må støtte samplingsfrekvensene som brukes.",
           "stream_port": "TCP-porten på Home Assistant der høyttalerne henter lyden. Endre den bare hvis noe annet bruker den."
         }
       },
@@ -85,7 +85,7 @@
         },
         "data_description": {
           "rooms": "Høyttalere som kan spille lyd fra en nettadresse. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her.",
-          "quality": "Original beholder samplingsfrekvensen og bitdybden til hver sang. Det blir en pause på omtrent 2 sekunder når de endrer seg fra én sang til den neste, og høyttalerne må støtte dem, opptil 192 kHz og 24-bit. CD-kvalitet gjør alt om til 44,1 kHz, 16-bit, og har aldri pauser.",
+          "quality": "CD-kvalitet gjør alt om til 44,1 kHz, 16-bit, og fungerer med de fleste høyttalere. Høy kvalitet gjør alt om til 96 kHz, 24-bit. Ingen av dem har pauser. Original kvalitet beholder samplingsfrekvensen til hver sang, opptil 192 kHz, med en pause på omtrent 2 sekunder når den endrer seg fra én sang til den neste. Alle høyttalerne må støtte samplingsfrekvensene som brukes.",
           "stream_port": "TCP-porten på Home Assistant der høyttalerne henter lyden. Endre den bare hvis noe annet bruker den."
         }
       }
@@ -101,6 +101,7 @@
     "quality": {
       "options": {
         "cd": "CD-kvalitet",
+        "high": "Høy kvalitet",
         "original": "Original kvalitet"
       }
     }

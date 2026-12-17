@@ -36,6 +36,7 @@ from .const import (
     MODE_DIRECT,
     MODE_NODE,
     QUALITY_CD,
+    QUALITY_HIGH,
     QUALITY_ORIGINAL,
 )
 from .snapjack import discover
@@ -91,7 +92,7 @@ def direct_schema() -> vol.Schema:
             ),
             vol.Required(CONF_QUALITY, default=QUALITY_CD): selector.SelectSelector(
                 selector.SelectSelectorConfig(
-                    options=[QUALITY_CD, QUALITY_ORIGINAL],
+                    options=[QUALITY_CD, QUALITY_HIGH, QUALITY_ORIGINAL],
                     mode=selector.SelectSelectorMode.LIST,
                     translation_key=CONF_QUALITY,
                 )

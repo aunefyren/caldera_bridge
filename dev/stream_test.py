@@ -71,7 +71,7 @@ def add_stream_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument(
         "--original",
         action="store_true",
-        help="keep each file's own rate and bits, instead of --rate and --bits",
+        help="keep each file's own rate, in 24 bits, instead of --rate and --bits",
     )
     ap.add_argument(
         "--ahead", type=float, default=30.0, help="seconds sent ahead of real time"

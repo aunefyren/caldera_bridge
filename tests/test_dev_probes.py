@@ -45,7 +45,7 @@ from snapjack.playback import (
     room as playback_room,
     stream as playback_stream,
 )
-from snapjack.playback.stream import sent_bits, sent_rate
+from snapjack.playback.stream import sent_rate
 from snapjack.proxy import http_get
 from speakers import HomeAssistantSpeaker, SilentSpeaker
 
@@ -248,7 +248,7 @@ async def test_original_is_identical(server, tmp_path, rate, bits) -> None:
     path = noise(tmp_path / "a.flac", rate, bits)
     stream = add(server, [local_track(path, 1), local_track(path, 1)])
     flac = await read_stream(stream.url)
-    assert stream_format(flac) == (rate, bits)
+    assert stream_format(flac) == (rate, 24)
     expected = decoded(str(path))
     if bits == 24:  # the test is only worth something if the low bits are used
         assert any(expected[1::4])
@@ -260,11 +260,11 @@ async def test_original_is_identical(server, tmp_path, rate, bits) -> None:
     [
         ("a.wav", 96000, 24, ["-c:a", "pcm_s24le"], (96000, 24)),
         ("a.m4a", 48000, 24, ["-c:a", "alac", "-sample_fmt", "s32p"], (48000, 24)),
-        ("a.m4a", 44100, 16, ["-c:a", "alac"], (44100, 16)),
-        ("a.mp3", 48000, 16, ["-c:a", "libmp3lame"], (48000, 16)),
-        ("a.m4a", 44100, 16, ["-c:a", "aac"], (44100, 16)),
+        ("a.m4a", 44100, 16, ["-c:a", "alac"], (44100, 24)),
+        ("a.mp3", 48000, 16, ["-c:a", "libmp3lame"], (48000, 24)),
+        ("a.m4a", 44100, 16, ["-c:a", "aac"], (44100, 24)),
         ("a.wav", 384000, 24, ["-c:a", "pcm_s24le"], (192000, 24)),
-        ("a.wav", 22050, 16, ["-c:a", "pcm_s16le"], (44100, 16)),
+        ("a.wav", 22050, 16, ["-c:a", "pcm_s16le"], (44100, 24)),
     ],
 )
 async def test_original_format(server, tmp_path, name, rate, bits, codec, sent) -> None:
@@ -278,7 +278,53 @@ async def test_original_format(server, tmp_path, name, rate, bits, codec, sent) 
 def test_dsd_format() -> None:
     """DSD, which ffmpeg cannot write, becomes the highest rate of its family."""
     assert (sent_rate(352800), sent_rate(705600)) == (176400, 176400)
-    assert sent_bits({"codec_name": "dsd_lsbf_planar", "bits_per_sample": 1}) == 24
+
+
+async def test_original_joins_bit_depths(server, tmp_path) -> None:
+    """16 and 24 bits at one sample rate share a stream, both unchanged."""
+    server.original = True
+    paths = [noise(tmp_path / f"{bits}.flac", 48000, bits) for bits in (16, 24, 16)]
+    stream = add(server, [local_track(path, 1) for path in paths])
+    flac = await read_stream(stream.url)
+    assert decoded("-", flac) == b"".join(decoded(str(path)) for path in paths)
+
+
+async def test_high_quality(server, tmp_path) -> None:
+    """Every rate becomes 96 kHz in one stream, with no gap or loss of treble."""
+    server.fmt = Format(96000, 24)
+    path = tone(tmp_path / "a.flac", 2)
+    stream = add(server, [local_track(path, 2), local_track(path, 2)])
+    flac = await read_stream(stream.url)
+    assert stream_format(flac) == (96000, 24)
+    pcm = array.array("i", ffmpeg("-i", "-", "-f", "s32le", "-ac", "1", "-", data=flac))
+    assert len(pcm) == 4 * 96000
+    join = stream.render.marks[1][0]
+    steps = [abs(b - a) for a, b in pairwise(pcm)]
+    # Each track is converted on its own, which leaves a trace of some 0.1 ms.
+    steady, near = max(steps[48000:96000]), slice(join - 20, join + 20)
+    assert max(steps[near]) - steady <= max(pcm) * 0.03
+    steps[near] = []
+    assert max(steps[join - 1000 : join + 1000]) <= steady * 1.01
+
+    def loudness(source: str, data: bytes | None = None) -> float:
+        raw = ffmpeg("-i", source, "-f", "f32le", "-ac", "1", "-", data=data)
+        samples = array.array("f", raw)[4000:-4000]
+        return (sum(sample**2 for sample in samples) / len(samples)) ** 0.5
+
+    for hertz in (1000, 18000):
+        treble = tmp_path / f"{hertz}.flac"
+        source = f"sine=frequency={hertz}:sample_rate={RATE}:duration=1"
+        ffmpeg("-f", "lavfi", "-i", source, "-ac", "2", str(treble))
+        flac = await read_stream(add(server, [local_track(treble, 1)]).url)
+        assert loudness("-", flac) == pytest.approx(loudness(str(treble)), rel=0.02)
+
+    tracks = [
+        local_track(noise(tmp_path / f"{rate}.flac", rate, 24), 1)
+        for rate in (44100, 48000, 176400)
+    ]
+    stream = add(server, tracks)
+    await read_stream(stream.url)
+    assert stream.render.frames == 3 * 96000
 
 
 async def test_cd_quality_joins_every_format(server, tmp_path) -> None:

@@ -27,7 +27,7 @@
         },
         "data_description": {
           "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
-          "quality": "Original keeps the sample rate and bit depth of each song. There is a gap of about 2 seconds when they change from one song to the next, and the speakers must support them, up to 192 kHz and 24-bit. CD quality converts everything to 44.1 kHz, 16-bit, and never has gaps.",
+          "quality": "CD quality converts everything to 44.1 kHz, 16-bit, and works with most speakers. High quality converts everything to 96 kHz, 24-bit. Neither has gaps. Original quality keeps the sample rate of each song, up to 192 kHz, with a gap of about 2 seconds when it changes from one song to the next. All the speakers must support the sample rates used.",
           "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
         }
       },
@@ -85,7 +85,7 @@
         },
         "data_description": {
           "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
-          "quality": "Original keeps the sample rate and bit depth of each song. There is a gap of about 2 seconds when they change from one song to the next, and the speakers must support them, up to 192 kHz and 24-bit. CD quality converts everything to 44.1 kHz, 16-bit, and never has gaps.",
+          "quality": "CD quality converts everything to 44.1 kHz, 16-bit, and works with most speakers. High quality converts everything to 96 kHz, 24-bit. Neither has gaps. Original quality keeps the sample rate of each song, up to 192 kHz, with a gap of about 2 seconds when it changes from one song to the next. All the speakers must support the sample rates used.",
           "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
         }
       }
@@ -101,6 +101,7 @@
     "quality": {
       "options": {
         "cd": "CD quality",
+        "high": "High quality",
         "original": "Original quality"
       }
     }

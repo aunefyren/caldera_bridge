@@ -20,7 +20,8 @@ CONF_STREAM_PORT = "stream_port"  # where speakers fetch the audio, playing dire
 DEFAULT_STREAM_PORT = 8099
 CONF_QUALITY = "quality"  # the format of the audio, playing directly
 QUALITY_CD = "cd"  # everything as 44.1 kHz, 16-bit
-QUALITY_ORIGINAL = "original"  # each song's own sample rate and bit depth
+QUALITY_HIGH = "high"  # everything as 96 kHz, 24-bit
+QUALITY_ORIGINAL = "original"  # each song's own sample rate, as 24-bit
 
 MESH_PORT_BASE = 1998
 COMPANION_PORT_BASE = 32500

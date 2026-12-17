@@ -1,0 +1,172 @@
+"""The Plex server that a cast request names: its play queues, files and reports."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import tempfile
+from typing import Any
+from urllib.parse import quote, urlencode
+import urllib.request
+
+from .stream import Log, Track
+
+DOWNLOAD_ATTEMPTS = 5
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: they would carry the token to another address."""
+
+    def redirect_request(self, *_args: Any) -> None:
+        return None
+
+
+class PlexServer:
+    """The Plex server named in a cast request, with the token that came with it.
+
+    The token travels in a header only, so it is in no URL, log or error message.
+    """
+
+    def __init__(
+        self, query: dict[str, str], client_id: str, name: str, log: Log
+    ) -> None:
+        self.log = log
+        protocol = query.get("protocol", "http")
+        address = query.get("address", "")
+        if protocol not in ("http", "https") or not address:
+            raise ValueError("the cast request names no Plex server")
+        self.machine_id = query.get("machineIdentifier", "")
+        self.address, self.port = address, query.get("port", "32400")
+        self.protocol = protocol
+        self._base = f"{protocol}://{address}:{self.port}"
+        self._headers = {
+            "Accept": "application/json",
+            "X-Plex-Token": query.get("token", ""),
+            "X-Plex-Client-Identifier": client_id,
+            "X-Plex-Product": "Caldera Bridge",
+            "X-Plex-Device-Name": quote(name, safe=" "),  # headers are Latin-1
+        }
+        self._opener = urllib.request.build_opener(_NoRedirects)
+
+    def _open(self, path: str, method: str = "GET", start: int = 0) -> Any:
+        if not path.startswith("/"):
+            raise ValueError("not a path on the Plex server")
+        request = urllib.request.Request(
+            self._base + path, headers=self._headers, method=method
+        )
+        if start:
+            request.add_header("Range", f"bytes={start}-")
+        return self._opener.open(request, timeout=20)
+
+    async def get(self, path: str, method: str = "GET") -> dict[str, Any]:
+        def run() -> dict[str, Any]:
+            with self._open(path, method) as response:
+                return json.load(response)["MediaContainer"]
+
+        return await asyncio.to_thread(run)
+
+    async def create_queue(self, query: dict[str, str]) -> dict[str, Any]:
+        """Create the play queue that a createPlayQueue request describes."""
+        params = {"type": "audio", "repeat": "0", "own": "1"}
+        for name in ("type", "uri", "key", "shuffle", "repeat", "includeExternalMedia"):
+            if name in query:
+                params[name] = query[name]
+        return await self.get("/playQueues?" + urlencode(params), "POST")
+
+    async def whole_queue(self, queue: dict[str, Any]) -> dict[str, Any]:
+        """Return all of a queue; Plex answers with a window of a long one."""
+        total = int(queue.get("playQueueTotalCount") or 0)
+        if len(queue.get("Metadata") or []) >= total:
+            return queue
+        return await self.read_queue(queue["playQueueID"], total)
+
+    async def read_queue(self, queue_id: Any, window: int) -> dict[str, Any]:
+        params = urlencode({"own": "1", "window": window})
+        return await self.get(f"/playQueues/{queue_id}?{params}")
+
+    async def shuffle(self, queue_id: Any, on: bool) -> None:
+        """Let the server reorder the queue, so every Plex app sees the same."""
+        action = "shuffle" if on else "unshuffle"
+
+        def run() -> None:
+            with self._open(f"/playQueues/{queue_id}/{action}", "PUT") as response:
+                response.read()
+
+        await asyncio.to_thread(run)
+
+    async def report(self, now: dict[str, Any], state: str, ms: int) -> None:
+        """Tell the server what is heard: it only sees files being downloaded."""
+        params = {
+            "ratingKey": now["ratingKey"],
+            "key": now.get("key", ""),
+            "state": state,
+            "time": ms,
+            "duration": now["duration"],
+            "playQueueItemID": now["playQueueItemID"],
+            "hasMDE": 1,
+        }
+
+        def run() -> None:
+            with self._open("/:/timeline?" + urlencode(params)) as response:
+                response.read()
+
+        await asyncio.to_thread(run)
+
+    async def download(self, key: str, folder: str) -> str:
+        """Fetch a file whole: ffmpeg cannot read every format from a pipe.
+
+        Python does not report a connection that closes early, so compare the size
+        and fetch what is missing.
+        """
+
+        def create() -> str:
+            handle, path = tempfile.mkstemp(dir=folder)
+            os.close(handle)
+            return path
+
+        path = await asyncio.to_thread(create)
+
+        def run() -> tuple[int, int]:
+            have = os.path.getsize(path)
+            with self._open(key, start=have) as response:
+                if response.status != 206:
+                    have = 0  # the whole file again
+                total = have + int(response.headers.get("Content-Length") or 0)
+                with open(path, "r+b") as out:
+                    out.truncate(have)
+                    out.seek(have)
+                    shutil.copyfileobj(response, out)
+                    return out.tell(), total
+
+        for _ in range(DOWNLOAD_ATTEMPTS):
+            size, total = await asyncio.to_thread(run)
+            if size >= total:
+                return path
+            self.log("download_short", key=key, size=size, total=total)
+        raise OSError(f"got {size} of {total} bytes")
+
+    def track(self, item: dict[str, Any], folder: str) -> Track:
+        async def fetch() -> str:
+            full = item
+            if not full.get("Media"):  # some queue items come without their files
+                full = (await self.get(item["key"]))["Metadata"][0]
+            return await self.download(full["Media"][0]["Part"][0]["key"], folder)
+
+        return Track(
+            item.get("title", ""), int(item.get("duration") or 0), fetch, meta=item
+        )
+
+
+def selected_index(queue: dict[str, Any], key: str | None = None) -> int:
+    """Return where a queue starts: the server's selection, else the given key."""
+    items = queue.get("Metadata") or []
+    selected = queue.get("playQueueSelectedItemID")
+    for i, item in enumerate(items):
+        if selected is not None and item.get("playQueueItemID") == selected:
+            return i
+    for i, item in enumerate(items):
+        if key and item.get("key") == key:
+            return i
+    return 0

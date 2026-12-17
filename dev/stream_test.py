@@ -26,15 +26,35 @@ import argparse
 import asyncio
 import json
 import os
+from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
 import time
 from typing import Any
 
-from gapless import Format, StreamServer, Track, find_ffmpeg, probe
-from playback import HomeAssistant, HomeAssistantSpeaker, Player, SilentSpeaker
+import fake_node  # noqa: F401  (puts the snapjack library on sys.path)
 from snapjack.log import JsonlLog, redact
+from snapjack.playback import Format, Player, StreamServer, Track
+from snapjack.playback.stream import probe
+from speakers import HomeAssistant, HomeAssistantSpeaker, SilentSpeaker
+
+
+def find_ffmpeg(name: str) -> str | None:
+    """Return the full path of ffmpeg, or None.
+
+    Chocolatey puts a launcher on the PATH. It starts slowly, and killing it leaves
+    the real ffmpeg running with our pipes open, so use the real one.
+    """
+    found = shutil.which(name)
+    if found is None:
+        return None
+    path = Path(found)
+    if path.parent.name == "bin" and path.parent.parent.name.lower() == "chocolatey":
+        tools = path.parent.parent / "lib" / "ffmpeg" / "tools"
+        return str(next(tools.glob("**/bin/ffmpeg.exe"), path))
+    return found
 
 
 def add_stream_arguments(ap: argparse.ArgumentParser) -> None:

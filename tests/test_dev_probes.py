@@ -25,11 +25,20 @@ from .test_snapjack import LOOPBACK, free_port, wait_for
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "dev"))
 
-from gapless import Format, Stream, StreamServer, Track
-from playback import REPEAT_ALL, REPEAT_ONE, HomeAssistantSpeaker, Player, SilentSpeaker
 import player_probe
 from snapjack import HostConfig, MeshHost
+from snapjack.playback import (
+    REPEAT_ALL,
+    REPEAT_ONE,
+    Format,
+    Player,
+    Stream,
+    StreamServer,
+    Track,
+    room as playback_room,
+)
 from snapjack.proxy import http_get
+from speakers import HomeAssistantSpeaker, SilentSpeaker
 
 pytestmark = pytest.mark.skipif(
     shutil.which("ffmpeg") is None, reason="ffmpeg is not installed"
@@ -526,7 +535,7 @@ async def test_long_queue(probe) -> None:
 
 async def test_queue_that_fills_up_later(probe, monkeypatch) -> None:
     """Plex can send part of a new long queue even when asked for all of it."""
-    monkeypatch.setattr(player_probe, "FILL_DELAYS", (0.2, 0.2))
+    monkeypatch.setattr(playback_room, "FILL_DELAYS", (0.2, 0.2))
     probe.plex.order, probe.plex.caps = list(range(1, 121)), [50, 80]
     await probe.cast()
     await wait_for(lambda: len(probe.one.player.tracks) == 80)

@@ -1,13 +1,10 @@
-"""Join tracks into one continuous stream and serve it to a speaker (issue #1).
+"""Join tracks into one continuous stream and serve it to a speaker.
 
 Each track is decoded to PCM by its own ffmpeg, the PCM is written back to back into
 one encoder, and the encoder's output is the HTTP response. ffmpeg trims MP3 padding
 while decoding; for AAC it leaves the end padding in (20 ms on a test file), so that
 is cut here from the length in the MP4 container. The speaker only ever sees
 /stream/<random id>; where the audio came from stays here.
-
-Standard library and an ffmpeg binary only. Used by stream_test.py and
-player_probe.py.
 """
 
 from __future__ import annotations
@@ -18,14 +15,11 @@ import contextlib
 from dataclasses import dataclass, field
 import json
 import os
-from pathlib import Path
 import secrets
-import shutil
 import time
 from typing import Any
 
-import fake_node  # noqa: F401  (puts the snapjack library on sys.path)
-from snapjack.ws import STREAM_ERRORS, read_http_head
+from ..ws import STREAM_ERRORS, read_http_head
 
 Log = Callable[..., None]
 CHUNK = 16384
@@ -384,22 +378,6 @@ class StreamServer:
             )
 
 
-def find_ffmpeg(name: str) -> str | None:
-    """Return the full path of ffmpeg, or None.
-
-    Chocolatey puts a launcher on the PATH. It starts slowly, and killing it leaves
-    the real ffmpeg running with our pipes open, so use the real one.
-    """
-    found = shutil.which(name)
-    if found is None:
-        return None
-    path = Path(found)
-    if path.parent.name == "bin" and path.parent.parent.name.lower() == "chocolatey":
-        tools = path.parent.parent / "lib" / "ffmpeg" / "tools"
-        return str(next(tools.glob("**/bin/ffmpeg.exe"), path))
-    return found
-
-
 async def probe(ffmpeg: str, path: str) -> dict[str, Any]:
     """Return ffprobe's view of a file; ffprobe ships beside ffmpeg."""
     folder, name = os.path.split(ffmpeg)
@@ -423,9 +401,13 @@ async def aac_samples(ffmpeg: str, path: str, offset_ms: int) -> int | None:
     None for anything else: ffmpeg trims MP3 itself, lossless has no padding, and
     the length of a bare AAC file is only an estimate.
     """
-    with open(path, "rb") as file:
-        if file.read(8)[4:] != b"ftyp":  # not MP4: save starting a process
-            return None
+
+    def is_mp4() -> bool:
+        with open(path, "rb") as file:
+            return file.read(8)[4:] == b"ftyp"
+
+    if not await asyncio.to_thread(is_mp4):  # save starting a process
+        return None
     info = await probe(ffmpeg, path)
     audio = (info.get("streams") or [{}])[0]
     if audio.get("codec_name") != "aac":

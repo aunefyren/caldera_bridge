@@ -341,10 +341,14 @@ class Stream:
 
     def upcoming(self, elapsed: float) -> list[Track]:
         """Return the tracks handed to the encoder but not heard yet."""
+        return [track for _, track in self.upcoming_starts(elapsed)]
+
+    def upcoming_starts(self, elapsed: float) -> list[tuple[float, Track]]:
+        """Return those tracks with the seconds of heard audio at which they start."""
         frame = max(0, int(elapsed * self.fmt.rate))
         marks = self.render.marks if self.render else []
         # The first mark is the starting track, even before anything is heard.
-        return [track for first, track, _ in marks[1:] if first > frame]
+        return [(at / self.fmt.rate, track) for at, track, _ in marks[1:] if at > frame]
 
     def finished(self, elapsed: float) -> bool:
         """Return whether all the music has been heard after `elapsed` seconds."""

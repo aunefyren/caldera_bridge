@@ -550,13 +550,22 @@ as fast as possible in Docker on a 16-core PC. A Home Assistant host will need m
 
 ### Fifth beta on the user's speakers (2026-12-17)
 - Works (user), with a definite gap when the format changes. Its length was not measured.
-- **A speaker buffered once, about 10 s before a song change. Cause unknown.** In a test on
-  loopback the bridge stayed 30 s ahead across changes between and within formats. Suspected:
-  when a song is joined, some 30 s before it is heard, the one after it is downloaded from Plex
-  at full speed, which may starve the stream. `stream_behind` and `downloaded` in the log, and
-  in the diagnostics, should show whether it is so.
+- A speaker buffered once, about 10 s before a song change. See the sixth beta.
 - Home Assistant warned that certificates were read in its event loop when something was cast.
   They are now read in the thread of the first request.
+
+### Sixth beta: buffering after "Play next" (2026-12-17)
+- The user could repeat it: after "Play next", the speaker buffered 10 s before the end of the
+  song, at 4:27 of 4:37, whether a 176.4 or a 44.1 kHz song came next.
+- Reproduced on loopback: the bridge only fetched ahead what was next when a song was joined.
+  A song put there later was downloaded once the current one had been sent, 30 s before its
+  end, and the stream stood still meanwhile. All of the current song had been sent by then, so
+  it seems BluOS stops to buffer when no data comes and some 10 s are left (not confirmed).
+- "Play next" in the last 30 s, when the old next song may have been sent, replaced the stream
+  at once. The new one then ran dry if the download took longer than what was left of the song.
+- Now the next song is fetched when the queue changes, and the stream is replaced when it is
+  here, or 5 s before the wrong song would start. The short interruption of a new stream
+  remains in that case.
 
 Open: whether the 1.8 s from first byte to sound also holds at high sample rates. If it is
 longer there, the switch cuts off the end of the song before it.

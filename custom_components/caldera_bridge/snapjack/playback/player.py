@@ -18,6 +18,8 @@ from .stream import Log, Stream, StreamServer, Track
 SETTLE = 4.0  # ignore the speaker's own state for this long after a command
 # A speaker that drops its stream and wants it back, asks again well within this.
 LOST_AFTER = 5.0
+# Replace a stream at least this long before a track in it that no longer follows.
+REPLACE_BEFORE = 5.0
 DEBOUNCE = 0.2  # quick repeated skips start only the last one
 # Plex's values for repeat; 0 is off.
 REPEAT_ONE, REPEAT_ALL = 1, 2
@@ -68,6 +70,9 @@ class Player:
         # Where the next or current stream starts.
         self._start_at: tuple[Track | None, int] = (None, 0)
         self._replaced: list[Stream] = []
+        # Set when the stream has a wrong track in it: the download of the right one,
+        # and the seconds of heard audio at which the wrong one starts.
+        self._awaited: tuple[asyncio.Task | None, float] | None = None
         self._pauses: list[list[float]] = []  # [from, to], monotonic
         self._generation = 0
         self._lock = asyncio.Lock()
@@ -187,17 +192,39 @@ class Player:
         self.on_change()
 
     def _recheck(self) -> None:
-        """Replace the stream if what was already sent is no longer what follows."""
+        """Fetch what follows now, and see if something else was already sent.
+
+        Fetched only when its turn comes, it would leave the speaker without audio
+        for as long as the download takes.
+        """
+        self._awaited = None
         if self.stream is None:
             return
-        track, ms = self._heard()
-        previous = track
-        for sent in self.stream.upcoming(self.elapsed()):
+        previous, wrong_at = self.track, None
+        for at, sent in self.stream.upcoming_starts(self.elapsed()):
             if self.next_after(previous) is not sent:
                 self.log("queue_changed_after_sending", title=sent.title)
-                self._go(track, ms)
-                return
+                wrong_at = at
+                break
             previous = sent
+        following = self.next_after(previous)
+        download = following.prefetch() if following is not None else None
+        if wrong_at is not None:
+            self._awaited = (download, wrong_at)
+            self._replace_when_ready()
+
+    def _replace_when_ready(self) -> None:
+        """Replace a stream with a wrong track in it, once the right one is here.
+
+        The new stream may only have the last seconds of the current track to play
+        before it needs the next one.
+        """
+        if self._awaited is None:
+            return
+        download, wrong_at = self._awaited
+        left = wrong_at - self.elapsed()
+        if download is None or download.done() or left < REPLACE_BEFORE:
+            self._go(*self._heard())
 
     def skip(self, step: int = 1) -> None:
         index = self.position()[0] + step
@@ -301,6 +328,7 @@ class Player:
 
     def _drop_stream(self) -> None:
         self._generation += 1
+        self._awaited = None
         if self.stream is not None:
             self._replaced.append(self.stream)
             self.stream = None
@@ -401,6 +429,7 @@ class Player:
                 else:
                     self.log("queue_finished")
                     self.stop()
+            self._replace_when_ready()
             self._notice_loss()
             if self.mode == "stopped":
                 continue

@@ -570,6 +570,69 @@ async def test_queue_changes(server, tmp_path) -> None:
         await player.close()
 
 
+def slow(track: Track) -> asyncio.Event:
+    """Make a track's download wait for the returned event."""
+    fetch, ready = track.fetch, asyncio.Event()
+
+    async def wait() -> str:
+        await ready.wait()
+        return await fetch()
+
+    track.fetch = wait
+    return ready
+
+
+async def test_play_next_is_fetched_at_once(server, tmp_path) -> None:
+    """A new next track is here before its turn, so the stream never waits for it."""
+    server.ahead = 2
+    one, two, three = keep(tone(tmp_path / "a.flac", 20), 20, 3)
+    player = Player(server, SilentSpeaker(), lambda *_a, **_k: None)
+    try:
+        player.load([one, two])
+        await wait_for(lambda: player.state == "playing")
+        stream = player.stream
+        player.update([one, three, two])  # nothing after "one" is sent yet
+        assert three._task is not None
+        await wait_for(three._task.done)
+        assert player.stream is stream
+    finally:
+        await player.close()
+
+
+async def test_late_play_next(server, tmp_path) -> None:
+    """A stream with a wrong track plays on until the right one is here."""
+    one, two, three, four = keep(tone(tmp_path / "a.flac", 20), 20, 4)
+    ready, never = slow(three), slow(four)
+    player = Player(server, SilentSpeaker(), lambda *_a, **_k: None)
+    try:
+        player.load([one, two])
+        await wait_for(lambda: player.state == "playing")
+        stream = player.stream
+        await wait_for(lambda: stream.upcoming(player.elapsed()) == [two])
+        player.update([one, three, two])
+        await asyncio.sleep(1.2)  # two rounds of the watcher
+        assert player.stream is stream
+        before = player.position()[1]
+        ready.set()
+        await wait_for(lambda: player.stream not in (None, stream))
+        assert player.track is one
+        assert player.position()[1] >= before
+
+        # A download that takes too long is not waited for: "three" must not play.
+        stream = player.stream
+        player.seek(14000)
+        await wait_for(lambda: player.stream not in (None, stream))
+        stream = player.stream
+        await wait_for(lambda: stream.upcoming(player.elapsed()) == [three])
+        player.update([one, four])
+        assert player.stream is stream
+        await wait_for(lambda: player.stream not in (None, stream))
+        assert player.track is one
+    finally:
+        never.set()
+        await player.close()
+
+
 @dataclass
 class FakePlex:
     """A Plex server with one play queue, answering like the real one."""

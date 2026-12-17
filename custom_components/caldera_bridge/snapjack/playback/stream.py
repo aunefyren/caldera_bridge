@@ -24,7 +24,6 @@ from ..ws import STREAM_ERRORS, read_http_head
 Log = Callable[..., None]
 CHUNK = 16384
 METAINT = 16000  # bytes of audio between two places for song details
-STATION = "Plexamp"  # shown by speakers above the song, the same for a whole stream
 MAX_FAILURES = 5  # unplayable tracks in a row before giving up
 
 
@@ -380,7 +379,8 @@ class StreamServer:
                 await writer.drain()
                 return
             details = headers.get("icy-metadata") == "1"
-            icy = f"icy-name: {STATION}\r\nicy-metaint: {METAINT}\r\n"
+            # No icy-name: BluOS would show it above the song, in larger text.
+            icy = f"icy-metaint: {METAINT}\r\n"
             writer.write(
                 (
                     f"HTTP/1.1 200 OK\r\nContent-Type: {self.fmt.content_type}\r\n"

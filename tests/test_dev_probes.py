@@ -156,6 +156,7 @@ async def test_song_details(server, tmp_path) -> None:
         f"http://{LOOPBACK}:{server.port}"
     )
     response = await http_get(LOOPBACK, server.port, target, {"Icy-MetaData": "1"})
+    assert "icy-name" not in response.headers
     audio, found = split_details(response.body, int(response.headers["icy-metaint"]))
     assert audio == plain.body
 

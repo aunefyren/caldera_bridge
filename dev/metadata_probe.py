@@ -240,6 +240,10 @@ def run_case(player: Player, server: Server, case: Case, log: Any) -> None:
             log("status", seconds=seconds, changed=changed)
             print(f"{seconds:5}s {json.dumps(changed)}", flush=True)
             before = now
+        if now["service"] not in ("", "http"):  # our stream ended: never play theirs
+            player.get("/Stop")
+            print("      ended; the player went on to its own queue", flush=True)
+            return
         if any(wanted in value for value in now.values()):
             print("      shown", flush=True)
             time.sleep(4)  # long enough to see it on the display

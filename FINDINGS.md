@@ -484,3 +484,24 @@ user saw the second song and its cover on the display.
 - Details sent 12 s into the audio were on display about 16 s after `/Play`, though they were
   sent 8 s ahead: BluOS shows them when playback gets there.
 - Every speaker in the group fetches the cover itself.
+
+### Closer to a music service's display
+The same probe, second round (13:18), to get title, album, artist, time and icon as for
+Apple Music or AirPlay:
+
+| Tried | Result |
+|---|---|
+| ICY without `icy-name` | `StreamTitle` moves up to line 1. **Used now** |
+| `title1` to `title3` and `image` in `/Play`, with ICY | `title1` acts as the station name; `title2` and `title3` are ignored |
+| `serviceName`, `serviceIcon` and `totlen` in `/Play` | Ignored |
+| An M3U playlist of one file per song | Title and length of the first song; then BluOS left the playlist and played its own queue |
+| Paused | ICY details are cleared. `title1` and `image` from `/Play` stay, but are those of the stream's first song |
+
+- A known length in the FLAC header gives a time display, but for the stream, not the song.
+- So one gapless stream cannot give the full display on BluOS. AirPlay can, as a photo from
+  the user shows; sending AirPlay from the bridge has not been looked into.
+
+### Connection while paused
+BluOS keeps the stream's connection open when paused and closes it after 120 s (seen twice
+in the probe logs). It also leaves the stream when something else is played on the speaker;
+`/Play` then resumes that instead. The player now starts a new stream if its own was closed.

@@ -16,6 +16,8 @@ from typing import Any, Protocol
 from .stream import Log, Stream, StreamServer, Track
 
 SETTLE = 4.0  # ignore the speaker's own state for this long after a command
+# A speaker that drops its stream and wants it back, asks again well within this.
+LOST_AFTER = 5.0
 DEBOUNCE = 0.2  # quick repeated skips start only the last one
 # Plex's values for repeat; 0 is off.
 REPEAT_ONE, REPEAT_ALL = 1, 2
@@ -72,6 +74,7 @@ class Player:
         self._tasks: set[asyncio.Task] = set()
         self._last_command = float("-inf")
         self._followed_pause = False  # the speaker paused, nobody asked us to
+        self._reported: str | None = None  # the speaker's own state
         self._watcher: asyncio.Task | None = None
 
     # ------------------------------------------------------------------ state
@@ -87,6 +90,14 @@ class Player:
         if render is None or render.first_byte_at is None:
             return None
         return render.first_byte_at + self.latency
+
+    def _dropped_at(self) -> float | None:
+        """Return when the speaker closed the current stream, None if it has not.
+
+        BluOS does so when it plays something else, and two minutes into a pause.
+        """
+        render = self.stream.render if self.stream else None
+        return render.closed_at if render is not None else None
 
     def elapsed(self) -> float:
         """Return the seconds of the current stream that have been heard."""
@@ -234,8 +245,11 @@ class Player:
         if self.mode != "paused":
             return
         paused_for = time.monotonic() - self._pauses[-1][0]
-        if self.stream is None or (
-            self.restart_after is not None and paused_for > self.restart_after
+        # Without its stream, a speaker would resume whatever it played last.
+        if (
+            self.stream is None
+            or self._dropped_at()
+            or (self.restart_after is not None and paused_for > self.restart_after)
         ):
             track, ms = self._heard()
             if track is not None:
@@ -247,6 +261,9 @@ class Player:
         self.on_change()
 
     def stop(self) -> None:
+        if self._dropped_at() and self.mode == "paused" and self._reported == "playing":
+            self.stop_quietly()  # it plays something that is not ours to stop
+            return
         was, self.mode = self.mode, "stopped"
         self._last_command = time.monotonic()
         self._start_at = (self.track, 0)
@@ -384,12 +401,13 @@ class Player:
                 else:
                     self.log("queue_finished")
                     self.stop()
+            self._notice_loss()
             if self.mode == "stopped":
                 continue
             with contextlib.suppress(OSError, ValueError):
                 speaker = await self.speaker.state()
                 if speaker.get("state") != reported:
-                    reported = speaker.get("state")
+                    reported = self._reported = speaker.get("state")
                     self.log(
                         "speaker_state",
                         **speaker,
@@ -397,6 +415,21 @@ class Player:
                     )
                     if not speaker.get("follower"):  # else it tells of its leader
                         self._follow(reported)
+
+    def _notice_loss(self) -> None:
+        """Pause when the speaker has left our stream to play something else."""
+        dropped = self._dropped_at()
+        if (
+            self.mode == "playing"
+            and dropped is not None
+            and not self.stream.render.fed  # else it simply has all of it
+            and time.monotonic() - dropped > LOST_AFTER
+        ):
+            self.log("stream_lost")
+            self.mode = "paused"
+            self._followed_pause = False
+            self._pauses.append([dropped, float("inf")])
+            self.on_change()
 
     def _discard_unneeded(self) -> None:
         """Keep the files around the current track and those being sent."""
@@ -418,6 +451,11 @@ class Player:
             self._followed_pause = True
             self._pauses.append([time.monotonic(), float("inf")])
             self.on_change()
-        elif reported == "playing" and self.mode == "paused" and self.stream:
+        elif (
+            reported == "playing"
+            and self.mode == "paused"
+            and self.stream
+            and not self._dropped_at()  # else it plays something else
+        ):
             self._end_pause()
             self.on_change()

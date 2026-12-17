@@ -152,7 +152,7 @@ class Render:
         self.marks: list[tuple[int, Track, int]] = []
         self.first_byte_at: float | None = None  # monotonic
         self.fed = False  # every track has been handed over
-        self.closed = False
+        self.closed_at: float | None = None  # monotonic
 
     async def feed(self, encoder: asyncio.StreamWriter) -> None:
         """Decode the tracks back to back into the encoder."""
@@ -426,7 +426,7 @@ class StreamServer:
     ) -> None:
         # Grouped speakers may each connect; the first live one sets the clock.
         old, render = stream.render, Render(stream, ip)
-        if old is None or old.closed or old.ip == ip:
+        if old is None or old.closed_at or old.ip == ip:
             if old is not None:
                 # The speaker fetched its stream again, as BluOS does when another
                 # speaker joins it: go on from what was heard. Its old connection
@@ -438,7 +438,7 @@ class StreamServer:
                     title=stream.track.title,
                     offset_ms=stream.offset_ms,
                 )
-                if not old.closed:
+                if old.closed_at is None:
                     old.task.cancel()
             stream.render = render
         raw = ("-f", self.fmt.pcm, "-ar", str(self.fmt.rate), "-ac", "2")
@@ -460,7 +460,7 @@ class StreamServer:
                     self.log("stream_first_byte", ip=ip)
             await feeder
         finally:
-            render.closed = True
+            render.closed_at = time.monotonic()
             feeder.cancel()
             await asyncio.gather(feeder, return_exceptions=True)
             await _kill(encoder)

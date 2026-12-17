@@ -35,6 +35,7 @@ from snapjack.playback import (
     Stream,
     StreamServer,
     Track,
+    player as playback_player,
     room as playback_room,
 )
 from snapjack.proxy import http_get
@@ -257,6 +258,52 @@ async def test_reconnect_continues(server, tmp_path) -> None:
         await wait_for(lambda: stream.render.first_byte_at is not None)
         assert player.state == "paused"
         assert abs(player.position()[1] - held) < 100
+    finally:
+        await player.close()
+
+
+async def test_taken_over(server, tmp_path, monkeypatch) -> None:
+    """Another source takes the speaker: we are paused, and play takes it back."""
+    monkeypatch.setattr(playback_player, "LOST_AFTER", 1.0)
+    (track,) = keep(tone(tmp_path / "a.flac", 60), 60, 1)
+    speaker, calls = SilentSpeaker(), []
+
+    async def resume() -> None:
+        calls.append("resume")
+
+    player = Player(server, speaker, lambda *_a, **_k: None)
+    try:
+        player.load([track], 0, 20000)
+        await wait_for(lambda: player.position()[1] > 21000)
+        first, stop, speaker.resume = player.stream, speaker.stop, resume
+        await stop()  # drops the stream, as when it starts to play something else
+        dropped = player.position()[1]
+        await wait_for(lambda: player.state == "paused")
+        assert abs(player.position()[1] - dropped) < 700
+        player._last_command = float("-inf")
+        player._follow("playing")  # the other source, not ours
+        assert player.state == "paused"
+
+        player.resume()
+        await wait_for(lambda: player.state == "playing")
+        assert player.stream is not first
+        assert abs(player.stream.offset_ms - dropped) < 700
+        assert calls == []
+
+        # Taken over while paused; then stopping leaves the other music alone.
+        player.pause()
+        await player.settle()
+        await stop()
+        await wait_for(lambda: player._dropped_at() is not None)
+
+        async def stop_again() -> None:
+            calls.append("stop")
+
+        speaker.stop, player._reported = stop_again, "playing"
+        player.stop()
+        await player.settle()
+        assert (player.state, calls) == ("stopped", [])
+        speaker.stop = stop
     finally:
         await player.close()
 

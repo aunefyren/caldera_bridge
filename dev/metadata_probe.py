@@ -37,7 +37,7 @@ METAINT = 16000
 FIELDS = (
     *("state", "title1", "title2", "title3", "twoline_title1", "twoline_title2"),
     *("name", "artist", "album", "image", "service", "serviceName"),
-    *("streamFormat", "quality", "totlen"),
+    *("streamFormat", "quality", "totlen", "serviceIcon"),
 )
 SONGS = (("Probe Song One", "Artist One"), ("Probe Song Two", "Artist Two"))
 
@@ -50,8 +50,11 @@ class Case:
     data: bytes
     content_type: str
     icy: bool = False
+    seconds: int = TOTAL
     params: dict[str, str] = field(default_factory=dict)
     changes: bool = False  # the details change during the stream
+    station: str = "Probe Station"
+    pause: bool = False  # also see what is left when paused
 
 
 def make_files(ffmpeg: str, folder: Path) -> dict[str, bytes]:
@@ -86,6 +89,8 @@ def make_files(ffmpeg: str, folder: Path) -> dict[str, bytes]:
     ]
     return {
         **covers,
+        "part0": run("part0.flac", *noise(FIRST), *stereo, *tags(0)),
+        "part1": run("part1.flac", *noise(TOTAL - FIRST), *stereo, *tags(1)),
         "flac": run("plain.flac", *noise(TOTAL), *stereo),
         "mp3": run("plain.mp3", *noise(TOTAL), "-ac", "2", "-b:a", "320k"),
         "tagged": run(
@@ -106,6 +111,7 @@ class Server(ThreadingHTTPServer):
         super().__init__((ip, port), Handler)
         self.files, self.log = files, log
         self.cases: dict[str, Case] = {}
+        self.parts: dict[str, Case] = {}  # the songs of a playlist
         self.base = f"http://{ip}:{self.server_address[1]}"
 
 
@@ -132,6 +138,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.close_connection = True
         self.send_response(200)
+        if case is not None and case.content_type == "audio/x-mpegurl":
+            self.send_header("Content-Type", case.content_type)
+            self.send_header("Content-Length", str(len(case.data)))
+            self.end_headers()
+            self.wfile.write(case.data)
+            return
         if case is None:
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(self.server.files[name])))
@@ -141,8 +153,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", case.content_type)
         # Only when asked for: a player that does not expect it plays it as noise.
         icy = case.icy and self.headers.get("Icy-MetaData") == "1"
-        if case.icy:
-            self.send_header("icy-name", "Probe Station")
+        if case.icy and case.station:
+            self.send_header("icy-name", case.station)
         if icy:
             self.send_header("icy-metaint", str(METAINT))
         self.end_headers()
@@ -151,7 +163,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def stream(self, case: Case, icy: bool) -> None:
         """Send the audio, with the details in between if they were asked for."""
-        start, rate, told = time.monotonic(), len(case.data) / TOTAL, -1
+        start, rate, told = time.monotonic(), len(case.data) / case.seconds, -1
         for at in range(0, len(case.data), METAINT):
             chunk = case.data[at : at + METAINT]
             self.wfile.write(chunk)
@@ -212,9 +224,12 @@ def run_case(player: Player, server: Server, case: Case, log: Any) -> None:
     print(f"\n== {case.name}", flush=True)
     log("case", name=case.name)
     key = case.name.replace(" ", "-")
-    server.cases = {key: case}
+    server.cases = {key: case, **server.parts}
+    player.get("/Stop")  # or the details of the case before are still there
+    time.sleep(1)
     start, before = time.monotonic(), player.status()
-    extension = case.content_type.rpartition("/")[2].replace("mpeg", "mp3")
+    extension = case.content_type.rpartition("/")[2]
+    extension = {"mpeg": "mp3", "x-mpegurl": "m3u"}.get(extension, extension)
     player.get("/Play", url=f"{server.base}/{key}.{extension}", **case.params)
     wanted = SONGS[int(case.changes)][0]
     while time.monotonic() - start < WAIT:
@@ -228,9 +243,16 @@ def run_case(player: Player, server: Server, case: Case, log: Any) -> None:
         if any(wanted in value for value in now.values()):
             print("      shown", flush=True)
             time.sleep(4)  # long enough to see it on the display
-            return
+            break
         time.sleep(0.5)
-    print("      NOT shown", flush=True)
+    else:
+        print("      NOT shown", flush=True)
+    if case.pause:
+        player.get("/Pause")
+        time.sleep(4)
+        left = {k: v for k, v in player.status().items() if v}
+        log("paused", left=left)
+        print(f"      paused: {json.dumps(left)}", flush=True)
 
 
 def main() -> None:
@@ -240,7 +262,9 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8099)
     ap.add_argument("--player", help="address of the BluOS player")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--only", help="run only cases with this in their name")
+    ap.add_argument(
+        "--only", help="only cases with one of these in their name, comma-separated"
+    )
     args = ap.parse_args()
     if not args.player and not args.dry_run:
         ap.error("give --player")
@@ -283,10 +307,51 @@ def main() -> None:
                 },
             ),
         ]
+        server.parts = {
+            f"part{n}": Case(f"part{n}", files[f"part{n}"], "audio/flac", seconds=s)
+            for n, s in enumerate((FIRST, TOTAL - FIRST))
+        }
+        playlist = "#EXTM3U\n" + "".join(
+            f"#EXTINF:{part.seconds},{artist} - {title}\n"
+            f"#EXTIMG:{server.base}/cover{n}.png\n{server.base}/part{n}.flac\n"
+            for n, (part, (title, artist)) in enumerate(
+                zip(server.parts.values(), SONGS, strict=True)
+            )
+        )
+        layout = {
+            **{"title1": title, "title2": "Probe Album", "title3": artist},
+            "image": f"{server.base}/cover0.png",
+        }
+        icy = {"content_type": "audio/flac", "icy": True, "changes": True}
+        cases += [
+            Case("no station", files["flac"], **icy, station="", pause=True),
+            Case("layout and icy", files["flac"], **icy, params=layout, pause=True),
+            Case(
+                "layout and icy without station",
+                files["flac"],
+                **icy,
+                station="",
+                params=layout,
+            ),
+            Case(
+                "layout with icon and length",
+                files["flac"],
+                "audio/flac",
+                params={
+                    **layout,
+                    "serviceName": "Plexamp",
+                    "serviceIcon": f"{server.base}/cover1.png",
+                    "totlen": "200",
+                },
+                pause=True,
+            ),
+            Case("playlist", playlist.encode(), "audio/x-mpegurl", changes=True),
+        ]
+        wanted = [name.strip() for name in (args.only or "").split(",")]
+        cases = [c for c in cases if any(name in c.name for name in wanted)]
         try:
             for case in cases:
-                if not args.only or args.only in case.name:
-                    run_case(player, server, case, log)
+                run_case(player, server, case, log)
         finally:
             player.get("/Stop")
             server.shutdown()

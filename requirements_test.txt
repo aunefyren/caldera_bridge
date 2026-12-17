@@ -2,3 +2,5 @@
 # pytest plugins it needs. The integration has no requirements of its own.
 pytest-homeassistant-custom-component
 ruff
+# For the ffmpeg integration, which playing directly depends on.
+ha-ffmpeg

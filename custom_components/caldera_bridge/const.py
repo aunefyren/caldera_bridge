@@ -2,6 +2,11 @@
 
 DOMAIN = "caldera_bridge"
 
+# Config entry data: how the rooms play. Entries from before there was a choice
+# have no mode, and play through a node.
+CONF_MODE = "mode"
+MODE_DIRECT = "direct"  # the bridge plays the Plex queue on the speakers itself
+MODE_NODE = "node"  # a Caldera node plays into the anchor
 # Config entry data: the real Caldera node the rooms group with.
 CONF_NODE_UUID = "node_uuid"
 CONF_NODE_NAME = "node_name"
@@ -11,6 +16,8 @@ CONF_IDENTITIES = "identities"
 # Options.
 CONF_ANCHOR = "anchor"  # the media player that plays the Caldera node's audio
 CONF_ROOMS = "rooms"  # the media players offered as rooms in Plexamp
+CONF_STREAM_PORT = "stream_port"  # where speakers fetch the audio, playing directly
+DEFAULT_STREAM_PORT = 8099
 
 MESH_PORT_BASE = 1998
 COMPANION_PORT_BASE = 32500
@@ -22,3 +29,5 @@ MEMBERSHIP_SETTLE_SECONDS = 5.0
 # so a slider being dragged does not jump back.
 VOLUME_SETTLE_SECONDS = 3.0
 DISCOVERY_SECONDS = 3.0
+# From the first byte sent to sound, measured on BluOS speakers (FINDINGS.md).
+STREAM_LATENCY_SECONDS = 1.8

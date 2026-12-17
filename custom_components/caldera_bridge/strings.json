@@ -2,6 +2,34 @@
   "config": {
     "step": {
       "user": {
+        "title": "How should the speakers play?",
+        "description": "Playing directly needs no other hardware: the bridge fetches the music from your Plex server and plays it on the speakers. With a Caldera node, the node plays into one speaker, which shares its audio with the group.",
+        "menu_options": {
+          "direct": "Directly on the speakers",
+          "node": "Through a Caldera node"
+        }
+      },
+      "reconfigure": {
+        "title": "How should the speakers play?",
+        "description": "Plexamp keeps knowing the speakers you have already chosen. Playback stops while the bridge restarts.",
+        "menu_options": {
+          "direct": "Directly on the speakers",
+          "node": "Through a Caldera node"
+        }
+      },
+      "direct": {
+        "title": "Choose the speakers",
+        "description": "Every speaker you choose shows up in Plexamp as a player that you can cast to and group with the others.",
+        "data": {
+          "rooms": "Speakers to offer in Plexamp",
+          "stream_port": "Stream port"
+        },
+        "data_description": {
+          "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
+          "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
+        }
+      },
+      "node": {
         "title": "Find a Caldera node",
         "description": "No Caldera Music node was heard on the network. Check that one is running and that Home Assistant uses host networking (in Docker: `network_mode: host`), then submit to listen again."
       },
@@ -24,16 +52,18 @@
       "no_nodes_found": "No Caldera node was heard.",
       "anchor_not_groupable": "This speaker does not support grouping.",
       "anchor_in_rooms": "The anchor speaker cannot also be offered as a room.",
-      "no_rooms": "Choose at least one speaker."
+      "no_rooms": "Choose at least one speaker.",
+      "cannot_play": "One of these speakers cannot play audio from a web address."
     },
     "abort": {
       "already_configured": "This Caldera node is already set up.",
-      "single_instance_allowed": "Caldera Bridge is already set up."
+      "single_instance_allowed": "Caldera Bridge is already set up.",
+      "reconfigure_successful": "The way to play has been changed."
     }
   },
   "options": {
     "step": {
-      "init": {
+      "players": {
         "title": "Speakers",
         "data": {
           "anchor": "Anchor speaker",
@@ -43,12 +73,24 @@
           "anchor": "The speaker that plays the Caldera node's audio, and the player to cast to in Plexamp. It must support grouping.",
           "rooms": "Speakers that can be grouped with the anchor. Plexamp may need a restart before it can group a speaker added here."
         }
+      },
+      "direct": {
+        "title": "Choose the speakers",
+        "data": {
+          "rooms": "Speakers to offer in Plexamp",
+          "stream_port": "Stream port"
+        },
+        "data_description": {
+          "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
+          "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
+        }
       }
     },
     "error": {
       "anchor_not_groupable": "This speaker does not support grouping.",
       "anchor_in_rooms": "The anchor speaker cannot also be offered as a room.",
-      "no_rooms": "Choose at least one speaker."
+      "no_rooms": "Choose at least one speaker.",
+      "cannot_play": "One of these speakers cannot play audio from a web address."
     }
   }
 }

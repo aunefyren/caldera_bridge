@@ -2,6 +2,34 @@
   "config": {
     "step": {
       "user": {
+        "title": "Hvordan skal høyttalerne spille?",
+        "description": "Direkte avspilling krever ikke annet utstyr: broen henter musikken fra Plex-serveren din og spiller den på høyttalerne. Med en Caldera-node spiller noden inn i én høyttaler, som deler lyden med gruppen.",
+        "menu_options": {
+          "direct": "Direkte på høyttalerne",
+          "node": "Gjennom en Caldera-node"
+        }
+      },
+      "reconfigure": {
+        "title": "Hvordan skal høyttalerne spille?",
+        "description": "Plexamp kjenner fortsatt igjen høyttalerne du allerede har valgt. Avspillingen stopper mens broen starter på nytt.",
+        "menu_options": {
+          "direct": "Direkte på høyttalerne",
+          "node": "Gjennom en Caldera-node"
+        }
+      },
+      "direct": {
+        "title": "Velg høyttalerne",
+        "description": "Hver høyttaler du velger, vises i Plexamp som en spiller du kan caste til og gruppere med de andre.",
+        "data": {
+          "rooms": "Høyttalere som skal vises i Plexamp",
+          "stream_port": "Strømmeport"
+        },
+        "data_description": {
+          "rooms": "Høyttalere som kan spille lyd fra en nettadresse. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her.",
+          "stream_port": "TCP-porten på Home Assistant der høyttalerne henter lyden. Endre den bare hvis noe annet bruker den."
+        }
+      },
+      "node": {
         "title": "Finn en Caldera-node",
         "description": "Fant ingen Caldera Music-node på nettverket. Sjekk at en kjører, og at Home Assistant bruker vertsnettverket (i Docker: `network_mode: host`), og send inn for å lytte igjen."
       },
@@ -24,16 +52,18 @@
       "no_nodes_found": "Fant ingen Caldera-node.",
       "anchor_not_groupable": "Denne høyttaleren støtter ikke gruppering.",
       "anchor_in_rooms": "Ankerhøyttaleren kan ikke også vises som et rom.",
-      "no_rooms": "Velg minst én høyttaler."
+      "no_rooms": "Velg minst én høyttaler.",
+      "cannot_play": "En av disse høyttalerne kan ikke spille lyd fra en nettadresse."
     },
     "abort": {
       "already_configured": "Denne Caldera-noden er allerede satt opp.",
-      "single_instance_allowed": "Caldera Bridge er allerede satt opp."
+      "single_instance_allowed": "Caldera Bridge er allerede satt opp.",
+      "reconfigure_successful": "Avspillingsmåten er endret."
     }
   },
   "options": {
     "step": {
-      "init": {
+      "players": {
         "title": "Høyttalere",
         "data": {
           "anchor": "Ankerhøyttaler",
@@ -43,12 +73,24 @@
           "anchor": "Høyttaleren som spiller lyden fra Caldera-noden, og spilleren du caster til i Plexamp. Den må støtte gruppering.",
           "rooms": "Høyttalere som kan grupperes med ankeret. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her."
         }
+      },
+      "direct": {
+        "title": "Velg høyttalerne",
+        "data": {
+          "rooms": "Høyttalere som skal vises i Plexamp",
+          "stream_port": "Strømmeport"
+        },
+        "data_description": {
+          "rooms": "Høyttalere som kan spille lyd fra en nettadresse. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her.",
+          "stream_port": "TCP-porten på Home Assistant der høyttalerne henter lyden. Endre den bare hvis noe annet bruker den."
+        }
       }
     },
     "error": {
       "anchor_not_groupable": "Denne høyttaleren støtter ikke gruppering.",
       "anchor_in_rooms": "Ankerhøyttaleren kan ikke også vises som et rom.",
-      "no_rooms": "Velg minst én høyttaler."
+      "no_rooms": "Velg minst én høyttaler.",
+      "cannot_play": "En av disse høyttalerne kan ikke spille lyd fra en nettadresse."
     }
   }
 }

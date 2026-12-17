@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 _KEY = re.compile(r"token", re.I)
 _PATTERNS = [
     (re.compile(r"(?i)([A-Za-z-]*token=)[^&\s\"'<>]+"), r"\1REDACTED"),
+    (re.compile(r"(?i)([A-Za-z-]*token=([\"']))[^\"'<>]*"), r"\1REDACTED"),
     (re.compile(r"(?i)(x-plex-token\s*:\s*)\S+"), r"\1REDACTED"),
     (re.compile(r'(?i)("[^"]*token[^"]*"\s*:\s*")[^"]*'), r"\1REDACTED"),
 ]

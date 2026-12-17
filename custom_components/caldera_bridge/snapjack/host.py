@@ -224,9 +224,12 @@ class MeshHost:
     # ------------------------------------------------------------------ rooms
     def add_room(self, config: RoomConfig) -> Room:
         """Add a room; call before start()."""
+        return self.add(Room(self, config))
+
+    def add[RoomT: Room](self, room: RoomT) -> RoomT:
+        """Add a room of any kind; call before start()."""
         if self.started:
             raise RuntimeError("add rooms before starting the host")
-        room = Room(self, config)
         self.rooms[room.uuid] = room
         return room
 

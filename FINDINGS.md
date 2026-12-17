@@ -352,3 +352,172 @@ Final test, GDM and phone rules removed: an allow-list on TCP 32500 (loopback, t
 Home Assistant host .171, this PC .76; reject the rest) alone keeps C700 out of the
 cast list, and casting to Fake Living Room still plays. One rule is enough; the GDM
 block is not needed. (The README documents this allow-list.)
+
+## Playing without a Caldera node, step 2: grouping (2026-12-17, issue #1)
+Question: does Plexamp group our rooms when no real Caldera node is on the network?
+Probe: `dev/player_probe.py --dry-run` on Windows with "Probe One" and "Probe Two",
+the Caldera container stopped and the integration disabled. Audio was discarded.
+
+| Step | Result | Evidence |
+|---|---|---|
+| Plexamp lists both rooms with no node running | PASS | user; all real peers lost by 09:42:33, cast at 09:43:02 |
+| Group, keep the group, ungroup | PASS | user; `setSinksForSource` to Probe One at 09:43:55, 09:44:26, 09:44:38 |
+| Switch to the phone and back | Group kept | user; only `stop` was sent, no empty `setSinksForSource` |
+| Cast, track, artwork, progress bar | PASS on the second try | user; see below |
+| Pause, play, seek, quick skips, skip to a track, a second cast | PASS | user; log 09:48-09:49, no failures |
+
+- **The timeline format matters.** With our first format (`itemType`, and a `<Track>`
+  nested in the `<Timeline>`) Plexamp showed buffering while we reported `playing`. It
+  works with a flat `<Timeline>` modelled on Caldera Sonos Bridge, which also has
+  `mute`, `playQueueItemCount`, `providerIdentifier`, and `location` and
+  `machineIdentifier` on the container. Which of these differences mattered was not tested.
+- Dragging the progress bar sends either `seekTo` alone or pause, `seekTo`, play.
+- `skipNext` while paused was taken as "play the next track"; not compared with a
+  real node.
+- `playQueueSelectedItemOffset` is the selected track's place in the queue, not a time.
+- Windows: asyncio never sees a killed ffmpeg as finished while its output is unread,
+  so closing a stream hung and blocked later casts. Reproduced and fixed
+  (`dev/gapless.py`, `_kill`).
+
+Verdict for step 2: **GO**.
+
+## Playing without a Caldera node, step 1: one stream (2026-12-17, issue #1)
+Question: does one joined FLAC stream play gaplessly on BluOS speakers? Probe:
+`dev/stream_test.py` on Windows through Home Assistant, with generated tones (tracks 1
+and 2 are halves of one steady tone). C700, Bathroom and Office were grouped, except in
+the repeat of the join test, which used one speaker alone.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Join between two tracks, one speaker | **Gapless** | user, in a repeat listening past the join; the same stream rebuilt on the PC has no extra samples or jump |
+| `play` to sound | 3.2 s | user's key press, so reaction time is included |
+| `seek` to sound | 2.4 s, with a 0.1-1 s gap | same |
+| `skip` to sound | 1.9 s, with a short gap | same |
+| 60 s pause | Resumes by itself on the same connection | log: no new request |
+| Grouped speakers | In sync, also after a skip ("think so") | user, by ear, with tones |
+
+- One speaker fetches the stream for the whole group. It sends no `Range` or `HEAD`.
+- The first byte leaves about 0.3 s after a seek or skip; the rest is the speaker.
+- Home Assistant reported position 14 s when our clock said 15.8 s, so the speaker is
+  about 1.8 s behind the first byte (used as `--latency` in step 3).
+- Not tested: the join on grouped speakers, a 5-minute pause, and sync with real music.
+
+Verdict for step 1: **GO**.
+
+## Playing without a Caldera node, step 3: a Plex queue (2026-12-17, issue #1)
+Probe: `dev/player_probe.py` on Windows, "Probe Office" and "Probe Bathroom" playing on
+the two Pulse Flex speakers through Home Assistant; no Caldera node, integration off.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Cast from Plexamp; track, artwork, progress | PASS | user; `playMedia` and `createPlayQueue` both work |
+| Song change on an album that flows together ("Best Friends" to "Is There Someone Else?") | PASS, "as expected" | user |
+| The same while both speakers are grouped | PASS | user |
+| Pause, play, skip, seek, volume | PASS, "snappier" than through Caldera | user; no failed calls in the log |
+| Add a speaker while playing | In sync, own volume slider, but **the song restarted** | user; log 11:43:24 |
+| Remove it again | PASS, the other plays on | user; log 11:44:50 |
+| 67 s pause | Continues where it was, same connection | user; log 11:45:07-11:46:14 |
+
+- **Adding a speaker makes BluOS fetch the stream again.** The leader reported `paused`,
+  dropped its connection and requested the same address 27 ms later; our server then sent
+  the stream from its beginning. A repeated fetch from the same speaker now goes on from
+  what was heard. **Retested on the speakers: PASS** (user; log 11:49:58 and 11:50:15,
+  resumed at 0.6 s and 142.8 s).
+- With `--latency 1.8` our clock and Home Assistant's position agreed within 1 s at each
+  pause (32.0/31.4, 56.0/56.0, 69.0/69.6 s).
+
+### Go/no-go
+**GO** for building this into the integration. Grouping, gapless playback and control all
+work without a Caldera node. Conditions:
+
+1. The integration needs ffmpeg and must serve the stream on an address the speakers can
+   reach. The probe ran on a PC; CPU use and behaviour on the Home Assistant host are unknown.
+2. Handle queue changes while playing, shuffle and repeat, and queues larger than the part
+   Plex sends first. **Done in the probe**, see below.
+3. Report playback to the Plex server (`/:/timeline`, on every change and about every 10 s,
+   as Caldera Sonos Bridge does). The server only sees whole files being downloaded, the
+   next one early, so it cannot tell what was heard; without reports there is no now
+   playing and no play history. **Done in the probe**, see below.
+4. Keep playing through a Caldera node as an option (decided by the user, 2026-12-17).
+
+Not tested: pauses longer than about a minute, hours of continuous playback, speakers other
+than BluOS, more than two speakers with real music, and a speaker that disappears.
+
+## Closing the playback gaps (2026-12-17, issue #1)
+Live with `dev/player_probe.py --report`, two sessions (12:03-12:11 and 12:16-12:23),
+Office and Bathroom, no Caldera node.
+
+| Test | Result | Evidence |
+|---|---|---|
+| Queue changed while playing | PASS, song not interrupted | user; three `refreshPlayQueue`, 12:04:57-12:05:02 |
+| Shuffle and repeat | PASS | user; `setParameters` with `shuffle` or `repeat` (1 is one, 2 is all) |
+| 250-song playlist | PASS | see below |
+| Two rooms playing different music | PASS | user; Tautulli shows both, with the right account, player and song |
+| Repeat one, to the end of the song | PASS | user; reported once as stopped at 177.6 of 177.8 s |
+| Move playback between phone and rooms | PASS | user; `playMedia` with `offset` and `paused` |
+| Play history | In Tautulli | user; Plex's own history was not checked |
+
+- **Plex's file downloads often break off early** (6 in the second session, at 11-51 % of
+  the file). Python and ffmpeg report no error, so the song just ended early. Why is
+  unknown. Comparing the size and fetching the rest with `Range` completed all of them.
+- **Speakers can already be grouped** when the bridge starts. Casting to a member of a
+  group then plays on its leader. Existing groups are now shown in Plexamp, and casting to
+  a member takes it out of its group first.
+- **A new long queue can arrive in part:** 200 of 250 songs when created, all 250 when read
+  28 s later, whatever `window` asks for. It is now read again until it is complete.
+- A member of a group reports its leader's playback as its own, so its state must not be
+  followed.
+
+## Song details on a BluOS display (2026-12-17, issue #1)
+`dev/metadata_probe.py` against a NAD C700 (BluOS 4.18.26), read back from `/Status`. The
+user saw the second song and its cover on the display.
+
+| Sent as | Result |
+|---|---|
+| Web radio details (ICY) in FLAC | **Shown**: `StreamTitle` as line 2, `StreamUrl` as the cover, both changing with the song |
+| ICY in MP3 | Not conclusive: the title was left over from the test before |
+| `title1` and `image` as `/Play` parameters (undocumented) | Shown, but fixed for the whole stream |
+| A chained Ogg FLAC stream | Not shown; BluOS took it for Ogg Vorbis |
+| Tags and cover in the FLAC header | Not shown |
+
+- BluOS asks for ICY with `Icy-MetaData: 1`. Line 1 is `icy-name`, fixed for the stream.
+- Details sent 12 s into the audio were on display about 16 s after `/Play`, though they were
+  sent 8 s ahead: BluOS shows them when playback gets there.
+- Every speaker in the group fetches the cover itself.
+
+### Closer to a music service's display
+The same probe, second round (13:18), to get title, album, artist, time and icon as for
+Apple Music or AirPlay:
+
+| Tried | Result |
+|---|---|
+| ICY without `icy-name` | `StreamTitle` moves up to line 1. Used in beta.3 and beta.4 |
+| `title1` to `title3` and `image` in `/Play`, with ICY | `title1` acts as the station name; `title2` and `title3` are ignored |
+| `serviceName`, `serviceIcon` and `totlen` in `/Play` | Ignored |
+| An M3U playlist of one file per song | Title and length of the first song; then BluOS left the playlist and played its own queue |
+| Paused | ICY details are cleared. `title1` and `image` from `/Play` stay, but are those of the stream's first song |
+
+- A known length in the FLAC header gives a time display, but for the stream, not the song.
+- So one gapless stream cannot give the full display on BluOS. AirPlay can, as a photo from
+  the user shows; sending AirPlay from the bridge has not been looked into.
+
+### Connection while paused
+BluOS keeps the stream's connection open when paused and closes it after 120 s (seen twice
+in the probe logs). It also leaves the stream when something else is played on the speaker;
+`/Play` then resumes that instead. The player now starts a new stream if its own was closed.
+
+### Third beta on the C700 (2026-12-17)
+- PASS (user): Plexamp shows as paused after a takeover, play takes the speaker back, also when
+  it was paused first; stop leaves the other music alone; a pause of over two minutes resumes.
+- **When the queue ended, BluOS played its own Apple Music queue for 1-2 s**, until our stop
+  arrived. The stream now ends with 10 s of silence, so the stop comes first.
+- Line 1 of the display has room for two short rows: "Johann Johannsson - ..." hid the song. The
+  song now comes first.
+
+### What is sent, for all speakers
+Fitting the text to the C700 (no station name, song first) was undone after beta.4: it departs
+from what other players expect. The stream follows web radio: `icy-name` "Plexamp",
+`StreamTitle` "Artist - Title", `StreamUrl` the cover. `play_media` gets `extra.title`
+"Plexamp", for integrations that read it. In Home Assistant 2026.10.4 DLNA and Cast use it
+for any stream, Sonos only for share links. Fitting one brand's display is for its own
+integration: aunefyren/bluesound_alt#26.

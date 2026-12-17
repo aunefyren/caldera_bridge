@@ -17,28 +17,36 @@ Every room can play alone or lead a group. Save what a real node answers while i
 plays, with tokens redacted, to compare with our timeline:
   py -3 dev/player_probe.py --capture-timeline 192.168.10.100
 
-Type status or quit. Everything is logged to logs/, without tokens. Nothing is
-reported to the Plex server, so plays do not count in its history.
+Type status or quit. Everything is logged to logs/, without tokens. With --report
+the Plex server is told what is played, so it shows up in now playing and history.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+from http.client import HTTPException
 import ipaddress
 import json
 import os
 import shutil
 import tempfile
+import time
 from typing import Any
 import urllib.error
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 import urllib.request
 from xml.sax.saxutils import quoteattr
 
 from fake_node import load_identity
 from gapless import Track
-from playback import HomeAssistant, HomeAssistantSpeaker, Player, SilentSpeaker
+from playback import (
+    REPEAT_ALL,
+    HomeAssistant,
+    HomeAssistantSpeaker,
+    Player,
+    SilentSpeaker,
+)
 from snapjack import HostConfig, MeshHost, RoomConfig
 from snapjack.const import CONTROLLABLE
 from snapjack.log import JsonlLog, redact_str
@@ -50,6 +58,9 @@ from stream_test import (
     make_server,
     stdin_lines,
 )
+
+REPORT_INTERVAL = 10.0
+LOOP_MARGIN = 3000  # ms from a track's ends, to tell a repeat from a seek
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -65,7 +76,7 @@ class PlexServer:
     The token travels in a header only, so it is in no URL, log or error message.
     """
 
-    def __init__(self, query: dict[str, str], client_id: str) -> None:
+    def __init__(self, query: dict[str, str], client_id: str, name: str) -> None:
         protocol = query.get("protocol", "http")
         address = query.get("address", "")
         if protocol not in ("http", "https") or not address:
@@ -78,7 +89,8 @@ class PlexServer:
             "Accept": "application/json",
             "X-Plex-Token": query.get("token", ""),
             "X-Plex-Client-Identifier": client_id,
-            "X-Plex-Product": "Caldera Bridge probe",
+            "X-Plex-Product": "Caldera Bridge",
+            "X-Plex-Device-Name": quote(name, safe=" "),  # headers are Latin-1
         }
         self._opener = urllib.request.build_opener(_NoRedirects)
 
@@ -104,6 +116,45 @@ class PlexServer:
             if name in query:
                 params[name] = query[name]
         return await self.get("/playQueues?" + urlencode(params), "POST")
+
+    async def whole_queue(self, queue: dict[str, Any]) -> dict[str, Any]:
+        """Return all of a queue; Plex answers with a window of a long one."""
+        total = int(queue.get("playQueueTotalCount") or 0)
+        if len(queue.get("Metadata") or []) >= total:
+            return queue
+        return await self.read_queue(queue["playQueueID"], total)
+
+    async def read_queue(self, queue_id: Any, window: int) -> dict[str, Any]:
+        params = urlencode({"own": "1", "window": window})
+        return await self.get(f"/playQueues/{queue_id}?{params}")
+
+    async def shuffle(self, queue_id: Any, on: bool) -> None:
+        """Let the server reorder the queue, so every Plex app sees the same."""
+        action = "shuffle" if on else "unshuffle"
+
+        def run() -> None:
+            with self._open(f"/playQueues/{queue_id}/{action}", "PUT") as response:
+                response.read()
+
+        await asyncio.to_thread(run)
+
+    async def report(self, now: dict[str, Any], state: str, ms: int) -> None:
+        """Tell the server what is heard: it only sees files being downloaded."""
+        params = {
+            "ratingKey": now["ratingKey"],
+            "key": now.get("key", ""),
+            "state": state,
+            "time": ms,
+            "duration": now["duration"],
+            "playQueueItemID": now["playQueueItemID"],
+            "hasMDE": 1,
+        }
+
+        def run() -> None:
+            with self._open("/:/timeline?" + urlencode(params)) as response:
+                response.read()
+
+        await asyncio.to_thread(run)
 
     async def download(self, key: str, folder: str) -> str:
         """Fetch a file whole: ffmpeg cannot read every format from a pipe."""
@@ -151,7 +202,76 @@ class PlayerRoom(Room):
         self.plex: PlexServer | None = None
         self.queue: dict[str, Any] = {}
         self._cast = 0
+        self._queue_lock = asyncio.Lock()
+        self.reporting = False
+        self._report_lock = asyncio.Lock()
+        # What the server was last told, and what was last seen playing.
+        self._reported: tuple[PlexServer, str, str, float] | None = None
+        self._seen: dict[str, Any] = {}
+        self._report_refused: PlexServer | None = None
         self._logged_state = ""
+
+    async def start(self) -> None:
+        await super().start()
+        if self.reporting:
+            self._spawn(self._report_loop())
+
+    # ------------------------------------------------------------------ Plex server
+    async def _report_loop(self) -> None:
+        while True:
+            await self.report()
+            await asyncio.sleep(0.5)
+
+    async def report(self) -> None:
+        """Report changes at once and progress every REPORT_INTERVAL seconds."""
+        async with self._report_lock:
+            now, plex = self.playback(), self.plex
+            if self._reported is not None:
+                server, item, state, at = self._reported
+                seen = self._seen
+                looped = (  # repeating one track starts a new play of it
+                    now is not None
+                    and seen["time"] > seen["duration"] - LOOP_MARGIN
+                    and now["time"] < LOOP_MARGIN
+                )
+                if (
+                    now is None
+                    or plex is not server
+                    or now["playQueueItemID"] != item
+                    or looped
+                ):
+                    self._reported = None
+                    await self._send_report(server, seen, "stopped")
+                elif now["state"] == state and time.monotonic() - at < REPORT_INTERVAL:
+                    self._seen = now
+                    return
+            if now is None or plex is None:
+                return
+            self._seen = now
+            self._reported = (
+                plex,
+                now["playQueueItemID"],
+                now["state"],
+                time.monotonic(),
+            )
+            await self._send_report(plex, now, now["state"])
+
+    async def _send_report(
+        self, plex: PlexServer, now: dict[str, Any], state: str
+    ) -> None:
+        if plex is self._report_refused:
+            return
+        try:
+            await plex.report(now, state, now["time"])
+        except (
+            OSError,
+            HTTPException,
+        ) as err:  # never worth interrupting the music for
+            self.log("report_failed", error=repr(err))
+            if getattr(err, "code", None) == 401:
+                self._report_refused = plex  # until something new is cast
+        else:
+            self.log("reported", state=state, title=now.get("title"), ms=now["time"])
 
     # ------------------------------------------------------------------ reporting
     def playback(self) -> dict[str, Any] | None:
@@ -169,10 +289,12 @@ class PlayerRoom(Room):
         return {
             **{name: meta[name] for name in names if meta.get(name)},
             "duration": track.duration_ms,
-            "hasNextTrack": index + 1 < len(player.tracks),
+            "hasNextTrack": index + 1 < len(player.tracks)
+            or player.repeat == REPEAT_ALL,
             "playQueueID": str(self.queue.get("playQueueID", "")),
             "playQueueItemID": str(meta.get("playQueueItemID", "")),
             "playQueueSource": self.plex.machine_id,
+            "ratingKey": str(meta.get("ratingKey", "")),
             "source": self.plex.machine_id,
             "state": player.state,
             "time": min(ms, track.duration_ms) if track.duration_ms else ms,
@@ -180,7 +302,10 @@ class PlayerRoom(Room):
 
     def upstream_player(self) -> dict[str, Any] | None:
         """Put our own playback where a pass-through room reports its node's."""
-        return self.playback()
+        now = self.playback()
+        if now is not None:
+            del now["ratingKey"]  # a real node does not send it here
+        return now
 
     def timeline_xml(self, query: dict[str, str]) -> str | None:
         """Return the timeline while playing.
@@ -202,8 +327,8 @@ class PlayerRoom(Room):
             "controllable": CONTROLLABLE,
             "volume": self.volume,
             "mute": 0,
-            "shuffle": 0,
-            "repeat": 0,
+            "shuffle": int(bool(self.queue.get("playQueueShuffled"))),
+            "repeat": self.player.repeat,
             "key": now.get("key", ""),
             "ratingKey": meta.get("ratingKey", ""),
             "containerKey": f"/playQueues/{now['playQueueID']}",
@@ -281,10 +406,61 @@ class PlayerRoom(Room):
             player.seek(int(query["offset"]))
         elif name == "skipTo":
             self._skip_to(query)
-        elif name == "setParameters" and "volume" in query:
-            self.set_volume_from(query["volume"], origin="remote")
+        elif name == "setParameters":
+            self._set_parameters(query)
+        elif name == "refreshPlayQueue":
+            self._spawn(self._change_queue())
         else:
             self.host.note_unknown("command", command=name, query=query)
+
+    def _set_parameters(self, query: dict[str, str]) -> None:
+        if "volume" in query:
+            self.set_volume_from(query["volume"], origin="remote")
+        if query.get("repeat") in ("0", "1", "2"):
+            self.player.set_repeat(int(query["repeat"]))
+        if query.get("shuffle") in ("0", "1"):
+            self._spawn(self._change_queue(shuffle=query["shuffle"] == "1"))
+        if not {"volume", "repeat", "shuffle"} & set(query):
+            self.host.note_unknown("parameters", query=query)
+
+    async def _change_queue(self, shuffle: bool | None = None) -> None:
+        """Read the queue again, after asking the server to reorder it if need be."""
+        async with self._queue_lock:
+            plex, cast, queue = self.plex, self._cast, self.queue
+            if plex is None or not queue:
+                return
+            try:
+                if shuffle is not None:
+                    await plex.shuffle(queue["playQueueID"], shuffle)
+                size = max(200, len(self.player.tracks))
+                queue = await plex.whole_queue(
+                    await plex.read_queue(queue["playQueueID"], size)
+                )
+                tracks = self._tracks(plex, queue)
+            except (OSError, ValueError, KeyError) as err:
+                self.log("queue_change_failed", error=repr(err))
+                return
+            if cast != self._cast or not tracks:
+                return
+            self.queue = queue
+            self.log("queue_changed", items=len(tracks), shuffle=shuffle)
+            self.player.update(tracks)
+            self.host.changed("queue")
+
+    def _tracks(self, plex: PlexServer, queue: dict[str, Any]) -> list[Track]:
+        """Return a queue's tracks, keeping the ones the player already has."""
+        have = {}
+        if plex is self.plex:
+            have = {t.meta.get("playQueueItemID"): t for t in self.player.tracks}
+        items = queue.get("Metadata") or []
+        if len(items) < int(queue.get("playQueueTotalCount") or 0):
+            self.log(
+                "queue_partial", items=len(items), total=queue["playQueueTotalCount"]
+            )
+        return [
+            have.get(item.get("playQueueItemID")) or plex.track(item, self.folder)
+            for item in items
+        ]
 
     def _skip_to(self, query: dict[str, str]) -> None:
         for index, track in enumerate(self.player.tracks):
@@ -298,13 +474,14 @@ class PlayerRoom(Room):
 
     async def _play_queue(self, name: str, query: dict[str, str], cast: int) -> None:
         try:
-            plex = PlexServer(query, self.machine_id)
+            plex = PlexServer(query, self.machine_id, self.name)
             if name == "createPlayQueue":
                 queue = await plex.create_queue(query)
             else:
                 container = urlsplit(query.get("containerKey") or query.get("key", ""))
                 params = {"own": "1", **dict(parse_qsl(container.query))}
                 queue = await plex.get(f"{container.path}?{urlencode(params)}")
+            queue = await plex.whole_queue(queue)
             items = queue.get("Metadata") or []
             if not items:
                 raise ValueError("the play queue is empty")
@@ -324,10 +501,12 @@ class PlayerRoom(Room):
             index=index,
             fields=sorted(items[index]),
         )
+        tracks = self._tracks(plex, queue)
         self.plex, self.queue = plex, queue
-        self.player.load(
-            [plex.track(item, self.folder) for item in items], index, int(offset)
-        )
+        repeat = query.get("repeat", "0")
+        self.player.repeat = int(repeat) if repeat in ("1", "2") else 0
+        # Plexamp sends paused=1 when it moves paused music to this player.
+        self.player.load(tracks, index, int(offset), paused=query.get("paused") == "1")
 
 
 def _attributes(values: dict[str, Any]) -> str:
@@ -424,6 +603,7 @@ async def add_rooms(
             companion_port=args.companion_port + i,
         )
         room = PlayerRoom(host, config, folder)
+        room.reporting = args.report
         room.player = Player(
             server,
             HomeAssistantSpeaker(ha, entity) if ha else SilentSpeaker(),
@@ -468,6 +648,8 @@ async def amain(args: argparse.Namespace) -> None:
         finally:
             for room in host.rooms.values():
                 await room.player.close()
+                if room.reporting:
+                    await room.report()  # the server should not think it plays on
             await host.stop()
             await server.stop()
             log.close()
@@ -489,6 +671,11 @@ def main() -> None:
         action="append",
         default=[],
         help="IP or CIDR of the phone; leave the real node out (repeatable)",
+    )
+    ap.add_argument(
+        "--report",
+        action="store_true",
+        help="tell the Plex server what is played (now playing, history)",
     )
     ap.add_argument("--port", type=int, default=1998, help="first mesh port")
     ap.add_argument("--companion-port", type=int, default=32500, help="first one")

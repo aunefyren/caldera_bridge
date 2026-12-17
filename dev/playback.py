@@ -20,6 +20,8 @@ from gapless import Log, Stream, StreamServer, Track
 
 SETTLE = 4.0  # ignore the speaker's own state for this long after a command
 DEBOUNCE = 0.2  # quick repeated skips start only the last one
+# Plex's values for repeat; 0 is off.
+REPEAT_ONE, REPEAT_ALL = 1, 2
 
 
 class HomeAssistant:
@@ -168,9 +170,11 @@ class Player:
         self.latency = latency  # seconds from first byte sent to sound
         self.restart_after = restart_after  # new stream after a pause this long
         self.tracks: list[Track] = []
+        self.repeat = 0
         self.mode = "stopped"  # what was asked for: stopped, playing or paused
         self.stream: Stream | None = None
-        self._start_at = (0, 0)  # where the next or current stream starts
+        # Where the next or current stream starts.
+        self._start_at: tuple[Track | None, int] = (None, 0)
         self._replaced: list[Stream] = []
         self._pauses: list[list[float]] = []  # [from, to], monotonic
         self._generation = 0
@@ -205,46 +209,124 @@ class Player:
         )
         return max(0.0, now - anchor - paused)
 
-    def position(self) -> tuple[int, int]:
-        """Return (track index, ms into the track) being heard."""
+    def _heard(self) -> tuple[Track | None, int]:
+        """Return (track, ms into the track) being heard."""
         if self.stream is None:
             return self._start_at
         return self.stream.position(self.elapsed())
 
+    def _index(self, track: Track | None) -> int:
+        return self.tracks.index(track) if track in self.tracks else 0
+
+    def position(self) -> tuple[int, int]:
+        """Return (place in the queue, ms into the track) being heard."""
+        track, ms = self._heard()
+        return self._index(track), ms
+
     @property
     def track(self) -> Track | None:
-        index = self.position()[0]
-        return self.tracks[index] if index < len(self.tracks) else None
+        return self._heard()[0]
+
+    def next_after(self, track: Track) -> Track | None:
+        """Return what plays after a track when nobody skips."""
+        if self.repeat == REPEAT_ONE:
+            return track
+        if track not in self.tracks:
+            return None
+        index = self.tracks.index(track) + 1
+        if index < len(self.tracks):
+            return self.tracks[index]
+        return self.tracks[0] if self.repeat == REPEAT_ALL else None
 
     # ------------------------------------------------------------------ commands
-    def load(self, tracks: list[Track], index: int = 0, offset_ms: int = 0) -> None:
-        """Replace the queue and play it."""
+    def load(
+        self,
+        tracks: list[Track],
+        index: int = 0,
+        offset_ms: int = 0,
+        paused: bool = False,
+    ) -> None:
+        """Replace the queue and play it, or wait at its starting point."""
         old, self.tracks = self.tracks, tracks
-        self._start(index, offset_ms)
+        if paused:
+            if self.mode == "playing":
+                self._speaker("pause", self.speaker.pause)
+            self.mode = "paused"
+            self._last_command = time.monotonic()
+            self._followed_pause = False
+            self._pauses = [[time.monotonic(), float("inf")]]
+            self._go(tracks[index], offset_ms)
+        else:
+            self._start(tracks[index], offset_ms)
         for track in old:
             track.discard()
 
+    def update(self, tracks: list[Track]) -> None:
+        """Take over a changed queue without interrupting the current track.
+
+        Tracks that are in both queues must be the same objects.
+        """
+        old, self.tracks = self.tracks, tracks
+        track, _ = self._heard()
+        if track is None or self.mode == "stopped":
+            return
+        if track not in tracks:  # the one playing was removed: go to what followed
+            rest = old[old.index(track) + 1 :] if track in old else []
+            following = next((t for t in rest if t in tracks), None)
+            if following is None:
+                self.stop()
+            else:
+                self._go(following, 0)
+            return
+        self._recheck()
+
+    def set_repeat(self, repeat: int) -> None:
+        self.repeat = repeat
+        self._recheck()
+        self.on_change()
+
+    def _recheck(self) -> None:
+        """Replace the stream if what was already sent is no longer what follows."""
+        if self.stream is None:
+            return
+        track, ms = self._heard()
+        previous = track
+        for sent in self.stream.upcoming(self.elapsed()):
+            if self.next_after(previous) is not sent:
+                self.log("queue_changed_after_sending", title=sent.title)
+                self._go(track, ms)
+                return
+            previous = sent
+
     def skip(self, step: int = 1) -> None:
-        self.skip_to(self.position()[0] + step)
+        index = self.position()[0] + step
+        if index >= len(self.tracks) and self.repeat == REPEAT_ALL:
+            index = 0
+        self.skip_to(index)
 
     def skip_to(self, index: int) -> None:
         if index >= len(self.tracks):
             self.stop()
         elif self.tracks:
-            self._start(max(0, index), 0)
+            self._start(self.tracks[max(0, index)], 0)
 
     def seek(self, ms: int) -> None:
         """Seek in the current track; while paused, wait for resume to play.
 
         Plexamp sends pause, seekTo, play when the progress bar is dragged.
         """
-        index = self.position()[0]
+        track = self.track
+        if track is not None and self.mode != "stopped":
+            self._go(track, ms)
+
+    def _go(self, track: Track, ms: int) -> None:
+        """Move to a point in a track; while paused, only be ready to play it."""
         if self.mode == "paused":
             self._drop_stream()
-            self._start_at = (index, ms)
+            self._start_at = (track, ms)
             self.on_change()
-        elif self.mode == "playing":
-            self._start(index, ms)
+        else:
+            self._start(track, ms)
 
     def pause(self) -> None:
         if self.mode != "playing":
@@ -265,7 +347,9 @@ class Player:
         if self.stream is None or (
             self.restart_after is not None and paused_for > self.restart_after
         ):
-            self._start(*self.position())
+            track, ms = self._heard()
+            if track is not None:
+                self._start(track, ms)
             return
         self._last_command = time.monotonic()
         self._end_pause()
@@ -275,7 +359,7 @@ class Player:
     def stop(self) -> None:
         was, self.mode = self.mode, "stopped"
         self._last_command = time.monotonic()
-        self._start_at = (self.position()[0], 0)
+        self._start_at = (self.track, 0)
         self._drop_stream()
         if was != "stopped":
             self._speaker("stop", self.speaker.stop)
@@ -302,13 +386,13 @@ class Player:
             self._replaced.append(self.stream)
             self.stream = None
 
-    def _start(self, index: int, offset_ms: int) -> None:
+    def _start(self, track: Track, offset_ms: int) -> None:
         self._drop_stream()
-        self._start_at = (index, offset_ms)
+        self._start_at = (track, offset_ms)
         self._pauses = []
         self.mode = "playing"
         self._last_command = time.monotonic()
-        self.tracks[index].prefetch()
+        track.prefetch()
         generation = self._generation
 
         async def run() -> None:
@@ -316,9 +400,9 @@ class Player:
             async with self._lock:
                 if generation != self._generation:
                     return
-                self.stream = self.server.add(self.tracks, index, offset_ms)
+                self.stream = self.server.add(track, offset_ms, self.next_after)
                 self.stream.on_reconnect = self._reconnected
-                self.log("play", index=index, offset_ms=offset_ms)
+                self.log("play", title=track.title, offset_ms=offset_ms)
                 await self.speaker.play(self.stream.url)
                 self.log("play_accepted")
                 # Only now: the speaker may object to losing a stream mid-play.
@@ -376,22 +460,28 @@ class Player:
         reported: str | None = None
         while True:
             await asyncio.sleep(0.5)
-            now = (self.state, self.position()[0])
+            now = (self.state, self.track)
             if now != seen:
                 seen = now
-                track = self.track
                 self.log(
-                    "player", state=now[0], index=now[1], title=track and track.title
+                    "player",
+                    state=now[0],
+                    index=self.position()[0],
+                    title=now[1] and now[1].title,
                 )
-                self._discard_played(now[1])
+                self._discard_unneeded()
                 self.on_change()
             if (
                 self.mode == "playing"
                 and self.stream is not None
                 and self.stream.finished(self.elapsed())
             ):
-                self.log("queue_finished")
-                self.stop()
+                following = self.next_after(self.track)
+                if following is not None:  # added after the stream was complete
+                    self._start(following, 0)
+                else:
+                    self.log("queue_finished")
+                    self.stop()
             if self.mode == "stopped":
                 continue
             with contextlib.suppress(OSError, ValueError):
@@ -405,9 +495,16 @@ class Player:
                     )
                     self._follow(reported)
 
-    def _discard_played(self, index: int) -> None:
-        for track in self.tracks[: max(0, index - 1)]:
-            track.discard()
+    def _discard_unneeded(self) -> None:
+        """Keep the files around the current track and those being sent."""
+        index = self.position()[0]
+        needed = self.tracks[max(0, index - 1) : index + 2]
+        if self.stream is not None and self.track is not None:
+            sent = [self.track, *self.stream.upcoming(self.elapsed())]
+            needed += [*sent, self.next_after(sent[-1])]
+        for track in self.tracks:
+            if track not in needed:
+                track.discard()
 
     def _follow(self, reported: str | None) -> None:
         """Follow a pause or play made at the speaker itself."""

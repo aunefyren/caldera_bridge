@@ -9,13 +9,14 @@ import array
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from itertools import pairwise
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from xml.etree import ElementTree
 
 import pytest
@@ -24,8 +25,8 @@ from .test_snapjack import LOOPBACK, free_port, wait_for
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "dev"))
 
-from gapless import Format, StreamServer, Track
-from playback import Player, SilentSpeaker
+from gapless import Format, Stream, StreamServer, Track
+from playback import REPEAT_ALL, REPEAT_ONE, Player, SilentSpeaker
 import player_probe
 from snapjack import HostConfig, MeshHost
 from snapjack.proxy import http_get
@@ -63,6 +64,12 @@ def local_track(path: Path, seconds: int) -> Track:
     return Track(path.name, seconds * 1000, fetch)
 
 
+def add(server: StreamServer, tracks: list[Track], offset_ms: int = 0) -> Stream:
+    """Add a stream of these tracks in order."""
+    after = dict(pairwise(tracks))
+    return server.add(tracks[0], offset_ms, after.get)
+
+
 async def read_stream(url: str) -> bytes:
     """Fetch a whole stream."""
     port, _, path = url.removeprefix(f"http://{LOOPBACK}:").partition("/")
@@ -91,7 +98,7 @@ async def server(socket_enabled) -> AsyncIterator[StreamServer]:
 async def test_join_is_gapless(server, tmp_path, suffix, codec) -> None:
     """Two tracks come out as one tone: no samples added, no click at the join."""
     path = tone(tmp_path / f"a.{suffix}", 2, *codec)
-    stream = server.add([local_track(path, 2), local_track(path, 2)])
+    stream = add(server, [local_track(path, 2), local_track(path, 2)])
     flac = await read_stream(stream.url)
     pcm = array.array("h", ffmpeg("-i", "-", "-f", "s16le", "-ac", "1", "-", data=flac))
     assert len(pcm) == 4 * RATE
@@ -104,7 +111,7 @@ async def test_join_is_gapless(server, tmp_path, suffix, codec) -> None:
 async def test_aac_is_trimmed_after_a_seek(server, tmp_path) -> None:
     """The end padding is also cut when a track starts part way in."""
     path = tone(tmp_path / "a.m4a", 3, "-c:a", "aac")
-    stream = server.add([local_track(path, 3)], 0, 1000)
+    stream = add(server, [local_track(path, 3)], 1000)
     await read_stream(stream.url)
     assert stream.render.frames == 2 * RATE
 
@@ -116,15 +123,16 @@ async def test_bad_track_is_skipped(server, tmp_path) -> None:
     async def broken() -> str:
         raise OSError("gone")
 
-    stream = server.add([Track("broken", 1000, broken), local_track(path, 1)])
+    good = local_track(path, 1)
+    stream = add(server, [Track("broken", 1000, broken), good])
     await read_stream(stream.url)
     assert stream.render.frames == RATE
-    assert stream.position(0.5) == (1, 500)
+    assert stream.position(0.5) == (good, 500)
 
 
 async def test_stream_ids(server, tmp_path) -> None:
     """Only a current random id is served, and the format is as configured."""
-    stream = server.add([local_track(tone(tmp_path / "a.flac", 1), 1)])
+    stream = add(server, [local_track(tone(tmp_path / "a.flac", 1), 1)])
     assert Format().content_type == "audio/flac"
     await server.remove(stream)
     path = stream.url.removeprefix(f"http://{LOOPBACK}:{server.port}")
@@ -210,20 +218,88 @@ async def test_player_position(server, tmp_path) -> None:
         await player.close()
 
 
+def keep(path: Path, seconds: int, count: int) -> list[Track]:
+    """Return tracks that share one file, which must survive them."""
+    tracks = [local_track(path, seconds) for _ in range(count)]
+    for track in tracks:
+        track.discard = lambda: None
+    return tracks
+
+
+async def test_repeat(server, tmp_path) -> None:
+    """Repeat goes on in the same stream, and turning it off ends the queue."""
+    one, two = keep(tone(tmp_path / "a.flac", 1), 1, 2)
+    player = Player(server, SilentSpeaker(), lambda *_a, **_k: None)
+    try:
+        player.set_repeat(REPEAT_ALL)
+        player.load([one, two])
+        await wait_for(lambda: player.track is two)
+        stream = player.stream
+        await wait_for(lambda: player.track is one)
+        assert player.stream is stream
+        player.set_repeat(REPEAT_ONE)
+        assert player.next_after(one) is one
+        # What was sent for repeat all is replaced, as it would play next.
+        await wait_for(lambda: player.stream not in (None, stream))
+        assert player.track is one
+        player.set_repeat(0)
+        await wait_for(lambda: player.track is two)
+        await wait_for(lambda: player.state == "stopped")
+    finally:
+        await player.close()
+
+
+async def test_queue_changes(server, tmp_path) -> None:
+    """A change only interrupts if the speaker already has the wrong track."""
+    server.ahead = 2
+    one, two, three, four = keep(tone(tmp_path / "a.flac", 10), 10, 4)
+    player = Player(server, SilentSpeaker(), lambda *_a, **_k: None)
+    try:
+        player.load([one, two, three])
+        await wait_for(lambda: player.state == "playing")
+        stream = player.stream
+        player.update([one, three, two, four])  # nothing after "one" is sent yet
+        assert player.stream is stream
+        assert player.next_after(one) is three
+
+        player.seek(9000)
+        await wait_for(lambda: player.stream not in (None, stream))
+        stream = player.stream
+        await wait_for(lambda: stream.upcoming(player.elapsed()) == [three])
+        player.update([one, two, three, four])  # "three" was sent, "two" is next
+        assert player.stream is None
+        assert player.position()[0] == 0
+        assert player.position()[1] >= 9000
+        await wait_for(lambda: player.track is two)
+
+        player.update([one, three, four])  # the one playing is gone
+        assert player.track is three
+        player.update([one])
+        assert player.state == "stopped"
+    finally:
+        await player.close()
+
+
 @dataclass
 class FakePlex:
-    """A Plex server with one play queue of three tracks."""
+    """A Plex server with one play queue, answering like the real one."""
 
     file: bytes
     port: int = 0
+    order: list[int] = field(default_factory=lambda: [1, 2, 3])
+    shuffled: bool = False
+    window: int = 50  # what it sends of a long queue when not asked for more
     requests: list[str] = field(default_factory=list)
+    reports: list[dict[str, str]] = field(default_factory=list)
     tokens: set[str | None] = field(default_factory=set)
 
-    def queue(self) -> dict:
+    def queue(self, window: int) -> dict:
         return {
             "playQueueID": 77,
             "playQueueSelectedItemID": 502,
             "playQueueSelectedItemOffset": 1,
+            "playQueueShuffled": self.shuffled,
+            "playQueueTotalCount": len(self.order),
             "playQueueVersion": 1,
             "Metadata": [
                 {
@@ -235,20 +311,31 @@ class FakePlex:
                     "duration": 20000,
                     "Media": [{"Part": [{"key": f"/library/parts/{n}/file.flac"}]}],
                 }
-                for n in (1, 2, 3)
+                for n in self.order[:window]
             ],
         }
 
     async def serve(self, reader, writer) -> None:
         head = (await reader.readuntil(b"\r\n\r\n")).decode()
         self.requests.append(head.split("\r\n")[0])
+        method, target = head.split(" ")[:2]
+        url = urlsplit(target)
+        query = dict(parse_qsl(url.query))
         headers = dict(
             line.lower().split(": ", 1) for line in head.split("\r\n")[1:] if line
         )
         self.tokens.add(headers.get("x-plex-token"))
-        body = self.file
-        if "/playQueues" in head.split("\r\n")[0]:
-            body = json.dumps({"MediaContainer": self.queue()}).encode()
+        body = b""
+        if url.path == "/:/timeline":
+            self.reports.append(query)
+        elif method == "PUT":
+            self.shuffled = url.path.endswith("/shuffle")
+            self.order = [3, 2, 1] if self.shuffled else [1, 2, 3]
+        elif url.path.startswith("/playQueues"):
+            queue = self.queue(int(query.get("window", self.window)))
+            body = json.dumps({"MediaContainer": queue}).encode()
+        else:
+            body = self.file
         writer.write(
             f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n"
             "Connection: close\r\n\r\n".encode()
@@ -258,8 +345,50 @@ class FakePlex:
         writer.close()
 
 
-async def test_cast_plays_the_queue(socket_enabled, tmp_path) -> None:
-    """A cast fetches the queue, plays it, reports it, and never shows the token."""
+class Probe:
+    """Two dry-run rooms, a stand-in Plex server, and what Plexamp would send."""
+
+    def __init__(self, plex: FakePlex, host: MeshHost, logged: list[dict]) -> None:
+        self.plex, self.host, self.logged = plex, host, logged
+        self.one, self.two = host.rooms.values()
+
+    async def send(self, command: str, **query: str) -> None:
+        target = f"/player/playback/{command}?{urlencode(query)}"
+        port = self.one.config.companion_port
+        response = await http_get(LOOPBACK, port, target, {})
+        assert response.status == "200 OK"
+
+    async def cast(self, command: str = "createPlayQueue", **query: str) -> None:
+        await self.send(
+            command,
+            **{
+                "uri": "server://abc/com.plexapp.plugins.library/library/metadata/9",
+                "key": "/library/metadata/2",
+                "shuffle": "0",
+                "token": TOKEN,
+                "type": "audio",
+                "protocol": "http",
+                "address": LOOPBACK,
+                "port": str(self.plex.port),
+                "machineIdentifier": "abc",
+                **query,
+            },
+        )
+
+    async def timeline(self) -> ElementTree.Element:
+        target = "/player/timeline/poll?wait=0&includeMetadata=1&commandID=5"
+        port = self.one.config.companion_port
+        response = await http_get(LOOPBACK, port, target, {})
+        assert TOKEN.encode() not in response.body
+        return ElementTree.fromstring(response.body)[0]
+
+    def queue_ids(self) -> list[int]:
+        return [track.meta["playQueueItemID"] for track in self.one.player.tracks]
+
+
+@pytest.fixture
+async def probe(socket_enabled, tmp_path) -> AsyncIterator[Probe]:
+    """Run the probe, and check afterwards that the token never got out."""
     plex = FakePlex(tone(tmp_path / "a.flac", 20).read_bytes())
     plex_server = await asyncio.start_server(plex.serve, LOOPBACK, 0)
     plex.port = plex_server.sockets[0].getsockname()[1]
@@ -273,91 +402,137 @@ async def test_cast_plays_the_queue(socket_enabled, tmp_path) -> None:
         log_hook=logged.append,
     )
     server = StreamServer(LOOPBACK, 0, host.log)
-    # Each room takes the next port, so find two pairs of free ports.
-    args = SimpleNamespace(
-        dry_run=True,
-        room=["One"],
-        state_dir=str(tmp_path / "state"),
-        port=free_port(),
-        companion_port=free_port(),
-        latency=0.0,
-        restart_after=None,
-    )
-    await player_probe.add_rooms(args, host, server, str(tmp_path))
-    args.room, args.port, args.companion_port = ["Two"], free_port(), free_port()
-    await player_probe.add_rooms(args, host, server, str(tmp_path))
-    one, two = host.rooms.values()
+    for name in ("One", "Two"):
+        args = SimpleNamespace(
+            dry_run=True,
+            room=[name],
+            report=True,
+            state_dir=str(tmp_path / "state"),
+            port=free_port(),
+            companion_port=free_port(),
+            latency=0.0,
+            restart_after=None,
+        )
+        await player_probe.add_rooms(args, host, server, str(tmp_path))
     await server.start()
     await host.start()
-
-    async def send(command: str, **query: str) -> None:
-        target = f"/player/playback/{command}?{urlencode(query)}"
-        response = await http_get(LOOPBACK, one.config.companion_port, target, {})
-        assert response.status == "200 OK"
-
-    async def timeline() -> ElementTree.Element:
-        target = "/player/timeline/poll?wait=0&includeMetadata=1&commandID=5"
-        response = await http_get(LOOPBACK, one.config.companion_port, target, {})
-        assert TOKEN.encode() not in response.body
-        return ElementTree.fromstring(response.body)[0]
-
     try:
-        assert (await timeline()).get("state") == "stopped"
-        await send(
-            "createPlayQueue",
-            uri="server://abc/com.plexapp.plugins.library/library/metadata/9",
-            key="/library/metadata/2",
-            shuffle="0",
-            token=TOKEN,
-            type="audio",
-            protocol="http",
-            address=LOOPBACK,
-            port=str(plex.port),
-            machineIdentifier="abc",
-        )
-        await wait_for(lambda: one.player.state == "playing")
-        assert one.player.stream.offset_ms == 0
-        playing = await timeline()
-        assert playing.get("state") == "playing"
-        assert playing.get("playQueueItemID") == "502"
-        assert playing.get("duration") == "20000"
-        assert playing.get("providerIdentifier") == "com.plexapp.plugins.library"
-        assert len(playing) == 0
-        entry = host.players_for(one)[0]
-        assert (entry["state"], entry["key"]) == ("playing", "/library/metadata/2")
-        assert entry["hasNextTrack"] is True
-
-        await send("pause")
-        await send("seekTo", offset="12000")
-        assert (await timeline()).get("time") == "12000"
-        assert (await timeline()).get("state") == "paused"
-        await send("play")
-        await wait_for(lambda: one.player.state == "playing")
-        assert 12000 <= one.player.position()[1] < 15000
-
-        await send("skipNext")
-        await wait_for(lambda: one.player.state == "playing")
-        assert one.player.position()[0] == 2
-        assert host.players_for(one)[0]["hasNextTrack"] is False
-
-        # A room without a Caldera node behind it leads a group, then drops it.
-        await send("setSinksForSource", source=one.uuid, sinks=f"{one.uuid},{two.uuid}")
-        assert two.membership == one.uuid
-        await send("setSinksForSource", source=one.uuid, sinks="")
-        assert two.membership is None
-        assert one.player.state == "playing"
-
-        await send("stop")
-        assert (await timeline()).get("state") == "stopped"
+        yield Probe(plex, host, logged)
     finally:
         for room in host.rooms.values():
             await room.player.close()
         await host.stop()
         await server.stop()
         plex_server.close()
-
     assert plex.tokens == {TOKEN.lower()}
-    assert plex.requests[0].startswith("POST /playQueues?")
     assert not any("token" in request.lower() for request in plex.requests)
     assert TOKEN not in json.dumps(logged, default=str)
-    assert any(record["kind"] == "queue" for record in logged)
+
+
+async def test_cast_plays_the_queue(probe) -> None:
+    """A cast fetches the queue, plays it and reports it to Plexamp."""
+    one, two, host = probe.one, probe.two, probe.host
+    assert (await probe.timeline()).get("state") == "stopped"
+    await probe.cast()
+    await wait_for(lambda: one.player.state == "playing")
+    assert probe.plex.requests[0].startswith("POST /playQueues?")
+    assert one.player.stream.offset_ms == 0
+    playing = await probe.timeline()
+    assert playing.get("state") == "playing"
+    assert playing.get("playQueueItemID") == "502"
+    assert playing.get("duration") == "20000"
+    assert playing.get("providerIdentifier") == "com.plexapp.plugins.library"
+    assert len(playing) == 0
+    entry = host.players_for(one)[0]
+    assert (entry["state"], entry["key"]) == ("playing", "/library/metadata/2")
+    assert entry["hasNextTrack"] is True
+
+    await probe.send("pause")
+    await probe.send("seekTo", offset="12000")
+    assert (await probe.timeline()).get("time") == "12000"
+    assert (await probe.timeline()).get("state") == "paused"
+    await probe.send("play")
+    await wait_for(lambda: one.player.state == "playing")
+    assert 12000 <= one.player.position()[1] < 15000
+
+    await probe.send("skipNext")
+    await wait_for(lambda: one.player.state == "playing")
+    assert one.player.position()[0] == 2
+    assert host.players_for(one)[0]["hasNextTrack"] is False
+
+    # A room without a Caldera node behind it leads a group, then drops it.
+    both = f"{one.uuid},{two.uuid}"
+    await probe.send("setSinksForSource", source=one.uuid, sinks=both)
+    assert two.membership == one.uuid
+    await probe.send("setSinksForSource", source=one.uuid, sinks="")
+    assert two.membership is None
+    assert one.player.state == "playing"
+
+    await probe.send("stop")
+    assert (await probe.timeline()).get("state") == "stopped"
+
+
+async def test_paused_cast(probe) -> None:
+    """Paused music moved to this player waits where it was."""
+    await probe.cast(
+        "playMedia", containerKey="/playQueues/77?own=1", offset="7000", paused="1"
+    )
+    await wait_for(lambda: probe.one.player.mode == "paused")
+    timeline = await probe.timeline()
+    assert (timeline.get("state"), timeline.get("time")) == ("paused", "7000")
+    await probe.send("play")
+    await wait_for(lambda: probe.one.player.state == "playing")
+    assert 7000 <= probe.one.player.position()[1] < 9000
+
+
+async def test_shuffle_repeat_and_refresh(probe) -> None:
+    """The server reorders the queue; the current track plays on."""
+    player = probe.one.player
+    await probe.cast()
+    await wait_for(lambda: player.state == "playing")
+    current = player.track
+    await probe.send("setParameters", shuffle="1")
+    await wait_for(lambda: probe.queue_ids() == [503, 502, 501])
+    assert player.track is current
+    assert (await probe.timeline()).get("shuffle") == "1"
+    await probe.send("setParameters", shuffle="0", repeat="2")
+    await wait_for(lambda: probe.queue_ids() == [501, 502, 503])
+    timeline = await probe.timeline()
+    assert (timeline.get("shuffle"), timeline.get("repeat")) == ("0", "2")
+    assert player.next_after(player.tracks[-1]) is player.tracks[0]
+    probe.plex.order = [1, 2, 4, 3]  # "play next" in Plexamp
+    await probe.send("refreshPlayQueue", playQueueID="77")
+    await wait_for(lambda: probe.queue_ids() == [501, 502, 504, 503])
+    assert player.track is current
+    assert not any("failed" in record["kind"] for record in probe.logged)
+
+
+async def test_long_queue(probe) -> None:
+    """All of a queue is fetched when Plex first sends only part of it."""
+    probe.plex.order = list(range(1, 121))
+    await probe.cast()
+    await wait_for(lambda: probe.one.player.state == "playing")
+    assert len(probe.one.player.tracks) == 120
+
+
+async def test_reports_to_plex(probe) -> None:
+    """The server hears what was played, and how far it got."""
+
+    def reports() -> list[tuple[str, str]]:
+        return [(r["ratingKey"], r["state"]) for r in probe.plex.reports]
+
+    await probe.cast()
+    await wait_for(lambda: ("2", "playing") in reports())
+    await probe.send("seekTo", offset="18500")
+    await wait_for(lambda: ("3", "playing") in reports())
+    ended = [r for r in probe.plex.reports if r["state"] == "stopped"]
+    assert [r["ratingKey"] for r in ended] == ["2"]
+    assert int(ended[0]["time"]) > 18500
+    assert ended[0]["duration"] == "20000"
+    await probe.send("pause")
+    await wait_for(lambda: reports()[-1] == ("3", "paused"))
+    await probe.send("stop")
+    await wait_for(lambda: reports()[-1] == ("3", "stopped"))
+    count = len(reports())
+    await asyncio.sleep(1.2)
+    assert len(reports()) == count  # nothing more once it has stopped

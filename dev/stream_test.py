@@ -117,7 +117,7 @@ def file_track(path: str, title: str, ms: int) -> Track:
 class KeepFiles(Player):
     """A player whose tracks are local files that must not be deleted."""
 
-    def _discard_played(self, index: int) -> None:
+    def _discard_unneeded(self) -> None:
         pass
 
 

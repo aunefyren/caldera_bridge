@@ -61,9 +61,24 @@ Leave the integration disabled: both would act on group changes.
 Check play, pause, skip, dragging the progress bar, volume sliders, grouping while
 playing, each room leading a group, and that the track shown is the track heard.
 
-Not handled yet: changes to a queue that is playing (logged as `UNKNOWN_COMMAND`),
-shuffle and repeat buttons, queues larger than the part Plex sends first (`total`
-above `items` in the `queue` log line), levelling, fades, and reporting plays to Plex.
+### Queue changes, shuffle, repeat and play history
+
+Add `--report` to the command above: the Plex server is then told what is played, so
+this counts in the play history of whoever casts.
+
+| Do | Check |
+|---|---|
+| "Play next" on another song, well before the current one ends | It plays next, and the current song is not interrupted |
+| The same in the last 20 seconds of a song | It plays next; a short gap is expected, as the old next song was already sent |
+| Remove and reorder songs in the queue | The queue that plays is the one shown |
+| Shuffle on and off | The current song plays on, and the order matches Plexamp |
+| Repeat all, then repeat one, near the end of a song | The right song follows |
+| Cast a playlist or artist with more than 200 songs | The log has no `queue_partial` line |
+| Pause on the phone, then switch to this player | It waits, paused, at the same place |
+| Play a song to the end | It is in the play history once, and now playing showed it |
+
+Commands it does not know are logged as `UNKNOWN_COMMAND` or `UNKNOWN_PARAMETERS`.
+Not handled yet: levelling and fades.
 
 ## 4. Go/no-go
 

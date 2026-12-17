@@ -29,6 +29,7 @@ from snapjack.ws import STREAM_ERRORS, read_http_head
 
 Log = Callable[..., None]
 CHUNK = 16384
+MAX_FAILURES = 5  # unplayable tracks in a row before giving up
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,7 @@ class Format:
         return ["-c:a", "flac", *depth, "-f", "flac"]
 
 
-@dataclass
+@dataclass(eq=False)  # the same song can be in a queue twice
 class Track:
     """A track and a way to get it as a local file, fetched once when needed."""
 
@@ -104,8 +105,8 @@ class Render:
         self.stream, self.ip = stream, ip
         self.task = asyncio.current_task()
         self.frames = 0  # PCM frames handed to the encoder
-        # (first frame, track index, offset into that track in ms)
-        self.marks: list[tuple[int, int, int]] = []
+        # (first frame, track, offset into that track in ms)
+        self.marks: list[tuple[int, Track, int]] = []
         self.first_byte_at: float | None = None  # monotonic
         self.fed = False  # every track has been handed over
         self.closed = False
@@ -114,21 +115,23 @@ class Render:
         """Decode the tracks back to back into the encoder."""
         stream, server = self.stream, self.stream.server
         started = time.monotonic()
-        for index in range(stream.index, len(stream.tracks)):
-            track = stream.tracks[index]
-            offset_ms = stream.offset_ms if index == stream.index else 0
+        track: Track | None = stream.track
+        offset_ms, failures = stream.offset_ms, 0
+        while track is not None and failures < MAX_FAILURES:
+            before = self.frames
             try:
                 path = await track.path()
             except Exception as err:  # a bad track must not end the queue
-                server.log("track_fetch_failed", index=index, error=repr(err))
-                continue
-            if index + 1 < len(stream.tracks):
-                stream.tracks[index + 1].prefetch()
-            self.marks.append((self.frames, index, offset_ms))
-            server.log(
-                "track_join", index=index, title=track.title, at_frame=self.frames
-            )
-            await self._decode(path, offset_ms, encoder, started)
+                server.log("track_fetch_failed", title=track.title, error=repr(err))
+            else:
+                if (following := stream.next_track(track)) is not None:
+                    following.prefetch()
+                self.marks.append((self.frames, track, offset_ms))
+                server.log("track_join", title=track.title, at_frame=self.frames)
+                await self._decode(path, offset_ms, encoder, started)
+            failures = 0 if self.frames > before else failures + 1
+            # Asked again: the queue may have changed while this track was sent.
+            track, offset_ms = stream.next_track(track), 0
         self.fed = True
         encoder.close()
 
@@ -179,13 +182,20 @@ class Render:
 
 
 class Stream:
-    """A run of tracks from a starting point, under one random address."""
+    """Tracks from a starting point on, under one random address.
+
+    What follows a track is asked for when it is needed, not fixed at the start.
+    """
 
     def __init__(
-        self, server: StreamServer, tracks: list[Track], index: int, offset_ms: int
+        self,
+        server: StreamServer,
+        track: Track,
+        offset_ms: int,
+        next_track: Callable[[Track], Track | None],
     ) -> None:
-        self.server, self.tracks = server, tracks
-        self.index, self.offset_ms = index, offset_ms
+        self.server, self.next_track = server, next_track
+        self.track, self.offset_ms = track, offset_ms
         self.id = secrets.token_urlsafe(16)
         self.render: Render | None = None
         # Set by the player: called when a speaker fetches the stream again, and
@@ -200,16 +210,23 @@ class Stream:
             f"/stream/{self.id}.{self.server.fmt.codec}"
         )
 
-    def position(self, elapsed: float) -> tuple[int, int]:
-        """Return (track index, ms) for `elapsed` seconds of heard audio."""
+    def position(self, elapsed: float) -> tuple[Track, int]:
+        """Return (track, ms) for `elapsed` seconds of heard audio."""
         rate = self.server.fmt.rate
         frame = max(0, int(elapsed * rate))
-        found = (self.index, self.offset_ms)
-        for first, index, offset_ms in self.render.marks if self.render else []:
+        found = (self.track, self.offset_ms)
+        for first, track, offset_ms in self.render.marks if self.render else []:
             if first > frame:
                 break
-            found = (index, offset_ms + (frame - first) * 1000 // rate)
+            found = (track, offset_ms + (frame - first) * 1000 // rate)
         return found
+
+    def upcoming(self, elapsed: float) -> list[Track]:
+        """Return the tracks handed to the encoder but not heard yet."""
+        frame = max(0, int(elapsed * self.server.fmt.rate))
+        marks = self.render.marks if self.render else []
+        # The first mark is the starting track, even before anything is heard.
+        return [track for first, track, _ in marks[1:] if first > frame]
 
     def finished(self, elapsed: float) -> bool:
         """Return whether all the audio has been heard after `elapsed` seconds."""
@@ -249,8 +266,13 @@ class StreamServer:
         for stream in list(self.streams.values()):
             await self.remove(stream)
 
-    def add(self, tracks: list[Track], index: int = 0, offset_ms: int = 0) -> Stream:
-        stream = Stream(self, tracks, index, offset_ms)
+    def add(
+        self,
+        track: Track,
+        offset_ms: int,
+        next_track: Callable[[Track], Track | None],
+    ) -> Stream:
+        stream = Stream(self, track, offset_ms, next_track)
         self.streams[stream.id] = stream
         return stream
 
@@ -316,9 +338,11 @@ class StreamServer:
                 # speaker joins it: go on from what was heard. Its old connection
                 # may not have been seen to close yet.
                 heard = stream.on_reconnect()
-                stream.index, stream.offset_ms = stream.position(heard)
+                stream.track, stream.offset_ms = stream.position(heard)
                 self.log(
-                    "stream_resumed", index=stream.index, offset_ms=stream.offset_ms
+                    "stream_resumed",
+                    title=stream.track.title,
+                    offset_ms=stream.offset_ms,
                 )
                 if not old.closed:
                     old.task.cancel()

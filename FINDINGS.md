@@ -576,7 +576,7 @@ as fast as possible in Docker on a 16-core PC. A Home Assistant host will need m
 - The silence now goes on until the player has replaced or stopped the stream. PASS in the
   eighth beta (user): the buffering is gone.
 
-### Shuffle on the last song (2026-12-17, fix not tried live)
+### Shuffle on the last song (2026-12-17)
 - User: shuffle while the last song of a playlist plays mostly leaves Up Next empty. Turning it
   off can fill it again, and "Play next" then cleared it.
 - The server does the shuffling. In the one recorded case, on the first of 123 songs, the song
@@ -590,7 +590,8 @@ as fast as possible in Docker on a 16-core PC. A Home Assistant host will need m
   bridge answered `setParameters` at once and shuffled after that (160 ms in the probe log), so
   Plexamp probably read the queue too early. It is now answered when the server is done.
 - That may explain "Play next" too: it makes Plexamp read the queue again, and after shuffle off
-  on the last song nothing follows it. Neither is confirmed yet.
+  on the last song nothing follows it.
+- PASS in the tenth beta (user): Up Next is right after shuffle on and off, and "Play next".
 
 ### High quality: one format for all (2026-12-17)
 Asked for by the user, as their playlists mix sample rates: everything as 96 kHz, 24-bit, in one

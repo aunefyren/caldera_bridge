@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 # Plex may first send only part of a long queue; ask again after these seconds.
 FILL_DELAYS = (3.0, 10.0, 30.0)
 REPORT_INTERVAL = 10.0
+SHUFFLE_ANSWER = 5.0  # seconds after which a shuffle command is answered anyway
 LOOP_MARGIN = 3000  # ms from a track's ends, to tell a repeat from a seek
 
 
@@ -36,6 +37,7 @@ class PlayerRoom(Room):
         self.queue: dict[str, Any] = {}
         self._cast = 0
         self._queue_lock = asyncio.Lock()
+        self._shuffling: asyncio.Task | None = None
         self.reporting = False
         self._report_lock = asyncio.Lock()
         # What the server was last told, and what was last seen playing.
@@ -213,6 +215,10 @@ class PlayerRoom(Room):
             command = path.rsplit("/", 1)[-1]
             if command not in ("setSinksForSource", "setSinkVolume"):
                 self.command(command, query)
+                if query.get("shuffle") and self._shuffling is not None:
+                    # Plexamp seems to read the queue once it has the answer. Before
+                    # the server has shuffled, that would be the old order.
+                    await asyncio.wait({self._shuffling}, timeout=SHUFFLE_ANSWER)
                 await self._write(writer, "200 OK")
                 return True
         return await super()._route(writer, ip, method, path, query, headers, target)
@@ -252,7 +258,8 @@ class PlayerRoom(Room):
         if query.get("repeat") in ("0", "1", "2"):
             self.player.set_repeat(int(query["repeat"]))
         if query.get("shuffle") in ("0", "1"):
-            self._spawn(self._change_queue(shuffle=query["shuffle"] == "1"))
+            change = self._change_queue(shuffle=query["shuffle"] == "1")
+            self._shuffling = self._spawn(change)
         if not {"volume", "repeat", "shuffle"} & set(query):
             self.host.note_unknown("parameters", query=query)
 

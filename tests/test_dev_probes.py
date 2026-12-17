@@ -691,6 +691,7 @@ class FakePlex:
     order: list[int] = field(default_factory=lambda: [1, 2, 3])
     shuffled: bool = False
     can_move: bool = True
+    put_delay: float = 0.0  # seconds it takes to change the queue
     window: int = 50  # what it sends of a long queue when not asked for more
     caps: list[int] = field(default_factory=list)  # limits for the next answers
     cuts: int = 0  # how many file downloads to break off half way
@@ -732,6 +733,8 @@ class FakePlex:
         )
         self.tokens.add(headers.get("x-plex-token"))
         body, status = b"", "200 OK"
+        if method == "PUT":
+            await asyncio.sleep(self.put_delay)
         if url.path == "/:/timeline":
             self.reports.append(query)
         elif method == "PUT" and url.path.endswith("/move"):
@@ -949,6 +952,26 @@ async def test_shuffle_on_the_last_track(probe) -> None:
     await probe.send("setParameters", shuffle="1")
     await wait_for(lambda: probe.queue_ids() == [501, 503, 502])
     assert any(record["kind"] == "move_failed" for record in probe.logged)
+
+
+async def test_shuffle_is_answered_when_done(probe, monkeypatch) -> None:
+    """Plexamp reads the queue after the answer, so it must be the new one by then."""
+    await probe.cast()
+    await wait_for(lambda: probe.one.player.state == "playing")
+    probe.plex.put_delay = 0.3
+    await probe.send("setParameters", shuffle="1")
+    assert probe.plex.order == [2, 3, 1]
+    assert probe.queue_ids() == [502, 503, 501]
+    assert (await probe.timeline()).get("shuffle") == "1"
+    await probe.send("setParameters", shuffle="0")
+    assert probe.plex.order == [1, 2, 3]
+    assert probe.queue_ids() == [501, 502, 503]
+
+    # A server that takes too long does not leave Plexamp without an answer.
+    monkeypatch.setattr(playback_room, "SHUFFLE_ANSWER", 0.1)
+    await probe.send("setParameters", shuffle="1")
+    assert probe.queue_ids() == [501, 502, 503]
+    await wait_for(lambda: probe.queue_ids() == [502, 503, 501])
 
 
 async def test_long_queue(probe) -> None:

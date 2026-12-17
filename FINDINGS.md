@@ -585,7 +585,12 @@ as fast as possible in Docker on a 16-core PC. A Home Assistant host will need m
 - In Plexamp itself, shuffle on the last song fills the queue with the rest of the playlist (user).
   So the bridge now moves the current song to the start of the queue before it asks for a shuffle:
   `PUT /playQueues/<queue>/items/<item>/move`, as python-plexapi does it.
-- Not explained: why "Play next" cleared the queue.
+- Ninth beta (user, screenshots): on the second to last of the playlist, shuffle on left the old Up
+  Next, and shuffle off then showed a long list. So **Plexamp shows the queue one step late**. The
+  bridge answered `setParameters` at once and shuffled after that (160 ms in the probe log), so
+  Plexamp probably read the queue too early. It is now answered when the server is done.
+- That may explain "Play next" too: it makes Plexamp read the queue again, and after shuffle off
+  on the last song nothing follows it. Neither is confirmed yet.
 
 ### High quality: one format for all (2026-12-17)
 Asked for by the user, as their playlists mix sample rates: everything as 96 kHz, 24-bit, in one

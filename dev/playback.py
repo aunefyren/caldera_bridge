@@ -96,8 +96,20 @@ class HomeAssistantSpeaker:
             "state": state.get("state"),
             "position": attributes.get("media_position"),
             "volume": attributes.get("volume_level"),
-            "group": attributes.get("group_members"),
+            "group": (group := attributes.get("group_members")),
+            # Home Assistant lists the leader of a group first.
+            "follower": bool(group) and group[0] != self.entity,
         }
+
+    async def stand_alone(self) -> None:
+        """Leave a group led by another speaker: it would play what that plays."""
+        if not (await self.state())["follower"]:
+            return
+        await self.unjoin()
+        for _ in range(20):  # the state follows a moment later
+            if not (await self.state())["follower"]:
+                return
+            await asyncio.sleep(0.25)
 
 
 class SilentSpeaker:
@@ -147,6 +159,9 @@ class SilentSpeaker:
         pass
 
     async def unjoin(self) -> None:
+        pass
+
+    async def stand_alone(self) -> None:
         pass
 
     async def state(self) -> dict[str, Any]:
@@ -493,7 +508,8 @@ class Player:
                         **speaker,
                         our_elapsed=round(self.elapsed(), 1),
                     )
-                    self._follow(reported)
+                    if not speaker.get("follower"):  # else it tells of its leader
+                        self._follow(reported)
 
     def _discard_unneeded(self) -> None:
         """Keep the files around the current track and those being sent."""

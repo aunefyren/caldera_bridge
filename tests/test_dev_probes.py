@@ -26,7 +26,7 @@ from .test_snapjack import LOOPBACK, free_port, wait_for
 sys.path.insert(0, str(Path(__file__).parent.parent / "dev"))
 
 from gapless import Format, Stream, StreamServer, Track
-from playback import REPEAT_ALL, REPEAT_ONE, Player, SilentSpeaker
+from playback import REPEAT_ALL, REPEAT_ONE, HomeAssistantSpeaker, Player, SilentSpeaker
 import player_probe
 from snapjack import HostConfig, MeshHost
 from snapjack.proxy import http_get
@@ -289,6 +289,8 @@ class FakePlex:
     order: list[int] = field(default_factory=lambda: [1, 2, 3])
     shuffled: bool = False
     window: int = 50  # what it sends of a long queue when not asked for more
+    caps: list[int] = field(default_factory=list)  # limits for the next answers
+    cuts: int = 0  # how many file downloads to break off half way
     requests: list[str] = field(default_factory=list)
     reports: list[dict[str, str]] = field(default_factory=list)
     tokens: set[str | None] = field(default_factory=set)
@@ -325,21 +327,28 @@ class FakePlex:
             line.lower().split(": ", 1) for line in head.split("\r\n")[1:] if line
         )
         self.tokens.add(headers.get("x-plex-token"))
-        body = b""
+        body, status = b"", "200 OK"
         if url.path == "/:/timeline":
             self.reports.append(query)
         elif method == "PUT":
             self.shuffled = url.path.endswith("/shuffle")
             self.order = [3, 2, 1] if self.shuffled else [1, 2, 3]
         elif url.path.startswith("/playQueues"):
-            queue = self.queue(int(query.get("window", self.window)))
+            cap = self.caps.pop(0) if self.caps else 1000
+            queue = self.queue(min(cap, int(query.get("window", self.window))))
             body = json.dumps({"MediaContainer": queue}).encode()
         else:
-            body = self.file
+            start = int(headers.get("range", "bytes=0-")[6:-1])
+            body = self.file[start:]
+            status = "206 Partial Content" if start else status
+        sent = body
+        if body and url.path.startswith("/library/parts") and self.cuts:
+            self.cuts -= 1
+            sent = body[: len(body) // 2]
         writer.write(
-            f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n"
+            f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n"
             "Connection: close\r\n\r\n".encode()
-            + body
+            + sent
         )
         await writer.drain()
         writer.close()
@@ -513,6 +522,58 @@ async def test_long_queue(probe) -> None:
     await probe.cast()
     await wait_for(lambda: probe.one.player.state == "playing")
     assert len(probe.one.player.tracks) == 120
+
+
+async def test_queue_that_fills_up_later(probe, monkeypatch) -> None:
+    """Plex can send part of a new long queue even when asked for all of it."""
+    monkeypatch.setattr(player_probe, "FILL_DELAYS", (0.2, 0.2))
+    probe.plex.order, probe.plex.caps = list(range(1, 121)), [50, 80]
+    await probe.cast()
+    await wait_for(lambda: len(probe.one.player.tracks) == 80)
+    await wait_for(lambda: len(probe.one.player.tracks) == 120)
+
+
+async def test_cut_download_is_completed(probe) -> None:
+    """A download that breaks off goes on where it stopped."""
+    probe.plex.cuts = 2
+    await probe.cast()
+    await wait_for(lambda: probe.one.player.state == "playing")
+    path = Path(await probe.one.player.track.path())
+    assert await asyncio.to_thread(path.read_bytes) == probe.plex.file
+    kinds = [record["kind"] for record in probe.logged]
+    assert kinds.count("download_short") == 2
+    assert "track_short" not in kinds
+
+
+class GroupedSpeaker(SilentSpeaker):
+    """A speaker in a Home Assistant group, the leader listed first."""
+
+    def __init__(self, entity: str, group: list[str]) -> None:
+        super().__init__()
+        self.entity, self.group = entity, group
+
+    async def state(self) -> dict:
+        follower = bool(self.group) and self.group[0] != self.entity
+        return {"group": self.group, "follower": follower}
+
+    async def unjoin(self) -> None:
+        self.group = []
+
+    stand_alone = HomeAssistantSpeaker.stand_alone
+
+
+async def test_existing_groups(probe) -> None:
+    """Groups from before are shown, and casting to a member takes it out."""
+    one, two = probe.one, probe.two
+    group = ["media_player.two", "media_player.one"]
+    one.player.speaker = GroupedSpeaker("media_player.one", group)
+    two.player.speaker = GroupedSpeaker("media_player.two", group)
+    await player_probe.adopt_groups(probe.host)
+    assert (one.membership, two.membership) == (two.uuid, None)
+    await probe.cast()
+    await wait_for(lambda: one.player.state == "playing")
+    assert one.membership is None
+    assert one.player.speaker.group == []
 
 
 async def test_reports_to_plex(probe) -> None:

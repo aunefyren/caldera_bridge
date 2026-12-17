@@ -39,7 +39,7 @@ import urllib.request
 from xml.sax.saxutils import quoteattr
 
 from fake_node import load_identity
-from gapless import Track
+from gapless import Log, Track
 from playback import (
     REPEAT_ALL,
     HomeAssistant,
@@ -59,6 +59,9 @@ from stream_test import (
     stdin_lines,
 )
 
+DOWNLOAD_ATTEMPTS = 5
+# Plex may first send only part of a long queue; ask again after these seconds.
+FILL_DELAYS = (3.0, 10.0, 30.0)
 REPORT_INTERVAL = 10.0
 LOOP_MARGIN = 3000  # ms from a track's ends, to tell a repeat from a seek
 
@@ -76,7 +79,10 @@ class PlexServer:
     The token travels in a header only, so it is in no URL, log or error message.
     """
 
-    def __init__(self, query: dict[str, str], client_id: str, name: str) -> None:
+    def __init__(
+        self, query: dict[str, str], client_id: str, name: str, log: Log
+    ) -> None:
+        self.log = log
         protocol = query.get("protocol", "http")
         address = query.get("address", "")
         if protocol not in ("http", "https") or not address:
@@ -94,12 +100,14 @@ class PlexServer:
         }
         self._opener = urllib.request.build_opener(_NoRedirects)
 
-    def _open(self, path: str, method: str = "GET") -> Any:
+    def _open(self, path: str, method: str = "GET", start: int = 0) -> Any:
         if not path.startswith("/"):
             raise ValueError("not a path on the Plex server")
         request = urllib.request.Request(
             self._base + path, headers=self._headers, method=method
         )
+        if start:
+            request.add_header("Range", f"bytes={start}-")
         return self._opener.open(request, timeout=20)
 
     async def get(self, path: str, method: str = "GET") -> dict[str, Any]:
@@ -157,15 +165,32 @@ class PlexServer:
         await asyncio.to_thread(run)
 
     async def download(self, key: str, folder: str) -> str:
-        """Fetch a file whole: ffmpeg cannot read every format from a pipe."""
+        """Fetch a file whole: ffmpeg cannot read every format from a pipe.
 
-        def run() -> str:
-            handle, path = tempfile.mkstemp(dir=folder)
-            with os.fdopen(handle, "wb") as out, self._open(key) as response:
-                shutil.copyfileobj(response, out)
-            return path
+        Python does not report a connection that closes early, so compare the size
+        and fetch what is missing.
+        """
+        handle, path = tempfile.mkstemp(dir=folder)
+        os.close(handle)
 
-        return await asyncio.to_thread(run)
+        def run() -> tuple[int, int]:
+            have = os.path.getsize(path)
+            with self._open(key, start=have) as response:
+                if response.status != 206:
+                    have = 0  # the whole file again
+                total = have + int(response.headers.get("Content-Length") or 0)
+                with open(path, "r+b") as out:
+                    out.truncate(have)
+                    out.seek(have)
+                    shutil.copyfileobj(response, out)
+                    return out.tell(), total
+
+        for _ in range(DOWNLOAD_ATTEMPTS):
+            size, total = await asyncio.to_thread(run)
+            if size >= total:
+                return path
+            self.log("download_short", key=key, size=size, total=total)
+        raise OSError(f"got {size} of {total} bytes")
 
     def track(self, item: dict[str, Any], folder: str) -> Track:
         async def fetch() -> str:
@@ -474,7 +499,7 @@ class PlayerRoom(Room):
 
     async def _play_queue(self, name: str, query: dict[str, str], cast: int) -> None:
         try:
-            plex = PlexServer(query, self.machine_id, self.name)
+            plex = PlexServer(query, self.machine_id, self.name, self.log)
             if name == "createPlayQueue":
                 queue = await plex.create_queue(query)
             else:
@@ -488,6 +513,12 @@ class PlayerRoom(Room):
         except (OSError, ValueError, KeyError) as err:
             self.log("cast_failed", error=repr(err))
             return
+        try:
+            if self.membership:  # cast to it alone, so take it out of its group
+                await self.leave()
+            await self.player.speaker.stand_alone()
+        except (OSError, ValueError) as err:
+            self.log("speaker_ungroup_failed", error=repr(err))
         if cast != self._cast:
             return  # something newer was cast, or playback was stopped
         index = selected_index(queue, query.get("key"))
@@ -507,6 +538,17 @@ class PlayerRoom(Room):
         self.player.repeat = int(repeat) if repeat in ("1", "2") else 0
         # Plexamp sends paused=1 when it moves paused music to this player.
         self.player.load(tracks, index, int(offset), paused=query.get("paused") == "1")
+        self._spawn(self._fill_queue(cast))
+
+    async def _fill_queue(self, cast: int) -> None:
+        for delay in FILL_DELAYS:
+            total = int(self.queue.get("playQueueTotalCount") or 0)
+            if len(self.player.tracks) >= total:
+                return
+            await asyncio.sleep(delay)
+            if cast != self._cast:
+                return
+            await self._change_queue()
 
 
 def _attributes(values: dict[str, Any]) -> str:
@@ -558,6 +600,15 @@ class SpeakerGroups:
             except (OSError, ValueError) as err:
                 room.log("speaker_volume_failed", error=repr(err))
                 return
+
+
+async def adopt_groups(host: MeshHost) -> None:
+    """Show Plexamp the groups the speakers are already in."""
+    rooms = {getattr(r.player.speaker, "entity", ""): r for r in host.rooms.values()}
+    for room in host.rooms.values():
+        state = await room.player.speaker.state()
+        if state.get("follower") and (leader := rooms.get(state["group"][0])):
+            await room.join(leader.uuid)
 
 
 async def capture_timeline(address: str, log_dir: str) -> None:
@@ -639,6 +690,7 @@ async def amain(args: argparse.Namespace) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         try:
             await add_rooms(args, host, server, folder)
+            await adopt_groups(host)
             await server.start()
             await host.start()
             print(f"log: {log.path}\nType status or quit.", flush=True)

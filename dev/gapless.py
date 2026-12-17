@@ -129,6 +129,10 @@ class Render:
                 self.marks.append((self.frames, track, offset_ms))
                 server.log("track_join", title=track.title, at_frame=self.frames)
                 await self._decode(path, offset_ms, encoder, started)
+                sent_ms = (self.frames - before) * 1000 // server.fmt.rate
+                missing = track.duration_ms - offset_ms - sent_ms
+                if track.duration_ms and missing > 2000:
+                    server.log("track_short", title=track.title, missing_ms=missing)
             failures = 0 if self.frames > before else failures + 1
             # Asked again: the queue may have changed while this track was sent.
             track, offset_ms = stream.next_track(track), 0
@@ -173,9 +177,10 @@ class Render:
                 encoder.write(data)
                 await encoder.drain()
                 self.frames += len(data) // fmt.frame_bytes
-            if await proc.wait():
-                text = (await errors).decode("utf-8", "replace")[:500]
-                server.log("decode_failed", code=proc.returncode, error=text)
+            code = await proc.wait()
+            # ffmpeg also exits with 0 after skipping damaged audio.
+            if text := (await errors).decode("utf-8", "replace")[:500] or code:
+                server.log("decode_failed", code=code, error=text)
         finally:
             errors.cancel()
             await _kill(proc)

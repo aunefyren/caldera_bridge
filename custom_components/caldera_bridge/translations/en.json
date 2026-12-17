@@ -23,11 +23,13 @@
         "data": {
           "rooms": "Speakers to offer in Plexamp",
           "quality": "Sound quality",
+          "levelling": "Volume levelling",
           "stream_port": "Stream port"
         },
         "data_description": {
           "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
           "quality": "CD quality converts everything to 44.1 kHz, 16-bit, and works with most speakers. High quality converts everything to 96 kHz, 24-bit. Neither has gaps. Original quality keeps the sample rate of each song, up to 192 kHz, with a gap of about 2 seconds when it changes from one song to the next. All the speakers must support the sample rates used.",
+          "levelling": "Plays all songs about equally loud, using the loudness Plex has measured. Songs next to each other from the same album keep their differences. Songs that Plex has not analysed play unchanged. With this on, original quality no longer sends the songs unchanged.",
           "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
         }
       },
@@ -81,11 +83,13 @@
         "data": {
           "rooms": "Speakers to offer in Plexamp",
           "quality": "Sound quality",
+          "levelling": "Volume levelling",
           "stream_port": "Stream port"
         },
         "data_description": {
           "rooms": "Speakers that can play audio from a web address. Plexamp may need a restart before it can group a speaker added here.",
           "quality": "CD quality converts everything to 44.1 kHz, 16-bit, and works with most speakers. High quality converts everything to 96 kHz, 24-bit. Neither has gaps. Original quality keeps the sample rate of each song, up to 192 kHz, with a gap of about 2 seconds when it changes from one song to the next. All the speakers must support the sample rates used.",
+          "levelling": "Plays all songs about equally loud, using the loudness Plex has measured. Songs next to each other from the same album keep their differences. Songs that Plex has not analysed play unchanged. With this on, original quality no longer sends the songs unchanged.",
           "stream_port": "The TCP port on Home Assistant where the speakers fetch the audio. Change it only if something else uses it."
         }
       }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from http.client import HTTPException
-from itertools import takewhile
+from itertools import pairwise, takewhile
 import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -12,6 +12,7 @@ from xml.sax.saxutils import quoteattr
 
 from ..const import CONTROLLABLE
 from ..room import Room, RoomConfig
+from .levelling import same_album
 from .player import REPEAT_ALL, Player
 from .plex import PlexServer, selected_index
 from .stream import Track
@@ -234,6 +235,8 @@ class PlayerRoom(Room):
             player.resume()
         elif name == "pause":
             player.pause()
+        elif name == "playPause":
+            (player.pause if player.mode == "playing" else player.resume)()
         elif name == "stop":
             self._cast += 1  # also drop a cast that is still loading
             player.stop()
@@ -336,10 +339,22 @@ class PlayerRoom(Room):
             self.log(
                 "queue_partial", items=len(items), total=queue["playQueueTotalCount"]
             )
-        return [
-            have.get(item.get("playQueueItemID")) or plex.track(item, self.folder)
+        level = self.player.server.level
+        tracks = [
+            have.get(item.get("playQueueItemID"))
+            or plex.track(item, self.folder, level)
             for item in items
         ]
+        # Next to another song from its album, a track keeps its place in the album's
+        # loudness. The one playing is left alone: its volume must not jump.
+        beside = set()
+        for one, other in pairwise(tracks):
+            if same_album(one.meta, other.meta):
+                beside |= {id(one), id(other)}
+        for track in tracks:
+            if track is not self.player.track:
+                track.as_album = id(track) in beside
+        return tracks
 
     def _skip_to(self, query: dict[str, str]) -> None:
         for index, track in enumerate(self.player.tracks):

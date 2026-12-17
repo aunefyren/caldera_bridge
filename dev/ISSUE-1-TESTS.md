@@ -78,7 +78,7 @@ this counts in the play history of whoever casts.
 | Play a song to the end | It is in the play history once, and now playing showed it |
 
 Commands it does not know are logged as `UNKNOWN_COMMAND` or `UNKNOWN_PARAMETERS`.
-Not handled yet: levelling and fades.
+Not handled yet: fades.
 
 ## 4. Go/no-go
 

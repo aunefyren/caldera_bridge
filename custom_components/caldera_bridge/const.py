@@ -22,6 +22,7 @@ CONF_QUALITY = "quality"  # the format of the audio, playing directly
 QUALITY_CD = "cd"  # everything as 44.1 kHz, 16-bit
 QUALITY_HIGH = "high"  # everything as 96 kHz, 24-bit
 QUALITY_ORIGINAL = "original"  # each song's own sample rate, as 24-bit
+CONF_LEVELLING = "levelling"  # play every song about equally loud, directly
 
 # After asking Home Assistant to regroup a speaker, ignore group changes reported
 # for it this long: its state may not show the new group yet.

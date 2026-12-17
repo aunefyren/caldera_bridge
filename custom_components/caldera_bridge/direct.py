@@ -34,6 +34,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .bridge import _LOGGER, Bridge
 from .const import (
+    CONF_LEVELLING,
     CONF_QUALITY,
     CONF_STREAM_PORT,
     DEFAULT_STREAM_PORT,
@@ -126,6 +127,7 @@ class DirectBridge(Bridge):
             ffmpeg=get_ffmpeg_manager(self.hass).binary,
             fmt=Format(96000, 24) if quality == QUALITY_HIGH else Format(),
             original=quality == QUALITY_ORIGINAL,
+            level=self.entry.options.get(CONF_LEVELLING, False),
         )
         self.playback = Playback(self.host, server, latency=STREAM_LATENCY_SECONDS)
         await self.playback.start()

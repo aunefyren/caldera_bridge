@@ -10,9 +10,8 @@ and is unconfirmed, *website* is Caldera's own description. Details are in
 
 ## Recommended next
 
-1. **Volume levelling.** Useful on every speaker. First check that Plex sends a gain for the
-   tracks of a queue.
-2. **Play/pause in one command.** Small: we announce `playPause`, but ignore it.
+Listen to volume levelling on speakers. It is built, and checked against the values of a real Plex
+server, but nobody has heard it yet.
 
 The equaliser waits: in a test, Plexamp sent nothing for it to a room of ours.
 
@@ -26,7 +25,7 @@ The equaliser waits: in a test, Plexamp sent nothing for it to a room of ours.
 | `SetSinkVolume` that names another `sink` | program | Ignores the name | If it happens | Small | Build if seen |
 | Cast: `createPlayQueue`, `playMedia` | traffic | Yes | Yes | - | Done |
 | `play`, `pause`, `stop`, `skipNext`, `skipPrevious`, `skipTo`, `seekTo` | traffic | Yes | Yes | - | Done |
-| `playPause` | program | Announced, but ignored | If used | Small | Build |
+| `playPause` | program | Yes, not seen in use | If used | - | Done |
 | Shuffle, repeat, `refreshPlayQueue` | traffic | Yes | Yes | - | Done |
 | `timeline/poll` | traffic | Yes | Yes | - | Done |
 | `timeline/subscribe`, `unsubscribe` | program | Answered, but nothing is sent | Plexamp polls instead | Medium | Skip unless another app needs it |
@@ -40,7 +39,7 @@ The equaliser waits: in a test, Plexamp sent nothing for it to a room of ours.
 | Feature | Source | We do | Seen in Plexamp | Effort | Recommendation |
 |---|---|---|---|---|---|
 | Gapless | website | Yes; a gap with original quality when the rate changes | - | - | Done |
-| Levelling to -14 LUFS | program | No | No | Medium | Build, as a setting |
+| Levelling to -14 LUFS | program | Yes, as a setting; our own method, per album where it fits | No | - | Test on speakers |
 | SweetFades | program | No | No | Large | Approximate later, with our own method |
 | Short fades on pause, resume and seek | program | No | No | Medium | Skip: the speaker's buffer gets in the way |
 | Up to 384 kHz | website | Up to 192 kHz | No | Small | Skip: few speakers play it |
@@ -78,6 +77,6 @@ Ask before each one.
 1. Change each equaliser control in Plexamp for the real node, to see whether it sends them there.
    A silent room of ours got none. Steps, part B: [EQUALIZER-TEST.md](EQUALIZER-TEST.md).
 2. Announce `hasEqualizer` as true and then false, and see what Plexamp shows. Then `sinkOnly`.
-3. Cast with the bridge and read the queue's answer from Plex: which gain and loudness does it give?
+3. Listen to a mixed playlist and to an album on real speakers, with volume levelling on and off.
 4. Capture everything the real node sends to a grouped room's address, to see whether audio comes to
    UDP 5000.

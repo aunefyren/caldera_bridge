@@ -24,6 +24,7 @@ import voluptuous as vol
 from .const import (
     CONF_ANCHOR,
     CONF_IDENTITIES,
+    CONF_LEVELLING,
     CONF_MODE,
     CONF_NODE_NAME,
     CONF_NODE_UUID,
@@ -97,6 +98,7 @@ def direct_schema() -> vol.Schema:
                     translation_key=CONF_QUALITY,
                 )
             ),
+            vol.Required(CONF_LEVELLING, default=False): selector.BooleanSelector(),
             vol.Required(CONF_STREAM_PORT, default=DEFAULT_STREAM_PORT): vol.All(
                 selector.NumberSelector(
                     selector.NumberSelectorConfig(

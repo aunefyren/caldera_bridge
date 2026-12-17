@@ -46,6 +46,7 @@ from snapjack.playback import (
     room as playback_room,
     stream as playback_stream,
 )
+from snapjack.playback.levelling import Loudness, read_loudness
 from snapjack.playback.stream import sent_rate
 from snapjack.proxy import http_get
 from speakers import HomeAssistantSpeaker, SilentSpeaker
@@ -193,6 +194,48 @@ async def test_aac_is_trimmed_after_a_seek(server, tmp_path) -> None:
     stream = add(server, [local_track(path, 3)], 1000)
     await read_stream(stream.url)
     assert stream.render.frames == 2 * RATE
+
+
+def test_gain() -> None:
+    """Loud tracks are turned down, quiet ones up as far as their peak allows."""
+    assert Loudness(-8, peak=1.2).gain(False) == -6
+    assert Loudness(-20, peak=0.1).gain(False) == 6
+    assert Loudness(-20, peak=0.5).gain(False) == 5.02  # 1 dB below full
+    assert Loudness(-20, peak=1.0).gain(False) == 0
+    assert Loudness(-20).gain(False) == 0
+    album = Loudness(-20, peak=0.1, album=-10, album_peak=1.0)
+    assert (album.gain(True), album.gain(False)) == (-4, 6)
+    assert Loudness(-10).gain(True) == -4  # nothing known of the album
+
+
+def test_read_loudness() -> None:
+    """Numbers may come as text; without a loudness there is nothing to go by."""
+    audio = {"loudness": "-11.56", "gain": "-9.91", "albumGain": "-9.91"}
+    audio |= {"peak": "0.965940", "albumPeak": "1.000000"}  # from a real server
+    assert read_loudness(audio) == Loudness(-11.56, 0.96594, -8.09, 1.0)
+    assert read_loudness({"loudness": -8.5, "peak": 0}) == Loudness(-8.5)
+    for missing in ({}, {"gain": -9.5}, {"loudness": "x"}, {"loudness": "nan"}):
+        assert read_loudness(missing) is None
+
+
+@pytest.mark.parametrize("suffix", ["flac", "m4a"])
+async def test_level_is_heard(server, tmp_path, suffix) -> None:
+    """The gain changes how loud a track is sent, not how long it is."""
+    codec = ["-c:a", "aac"] if suffix == "m4a" else []
+    path = tone(tmp_path / f"a.{suffix}", 2, *codec)
+    same, down = local_track(path, 2), local_track(path, 2)
+    same.loudness, down.loudness = Loudness(-14), Loudness(-8)
+    server.level = True
+    stream = add(server, [same, down], 1000)
+    flac = await read_stream(stream.url)
+    pcm = array.array("h", ffmpeg("-i", "-", "-f", "s16le", "-ac", "1", "-", data=flac))
+    assert len(pcm) == 3 * RATE
+
+    def level(samples: array.array) -> float:
+        return math.sqrt(sum(sample**2 for sample in samples) / len(samples))
+
+    before, after = level(pcm[4000 : RATE - 4000]), level(pcm[RATE + 4000 : -4000])
+    assert 20 * math.log10(after / before) == pytest.approx(-6, abs=0.1)
 
 
 async def test_bad_track_is_skipped(server, tmp_path) -> None:
@@ -699,6 +742,14 @@ class FakePlex:
     requests: list[str] = field(default_factory=list)
     reports: list[dict[str, str]] = field(default_factory=list)
     tokens: set[str | None] = field(default_factory=set)
+    albums: dict[int, str] = field(default_factory=dict)
+    loudness: dict[int, dict] = field(default_factory=dict)  # tracks Plex analysed
+
+    def item(self, n: int) -> dict:
+        """Return a track's own details, which a queue does not have all of."""
+        audio = {"streamType": 2, **self.loudness.get(n, {})}
+        part = {"key": f"/library/parts/{n}/file.flac", "Stream": [audio]}
+        return {"key": f"/library/metadata/{n}", "Media": [{"Part": [part]}]}
 
     def queue(self, window: int) -> dict:
         return {
@@ -717,6 +768,7 @@ class FakePlex:
                     "grandparentTitle": "Artist",
                     "parentThumb": f"/library/metadata/{n}0/thumb/1",
                     "duration": 20000,
+                    "parentRatingKey": self.albums.get(n, f"{n}0"),
                     "Media": [{"Part": [{"key": f"/library/parts/{n}/file.flac"}]}],
                 }
                 for n in self.order[:window]
@@ -752,6 +804,13 @@ class FakePlex:
             cap = self.caps.pop(0) if self.caps else 1000
             queue = self.queue(min(cap, int(query.get("window", self.window))))
             body = json.dumps({"MediaContainer": queue}).encode()
+        elif url.path.startswith("/library/metadata/"):
+            number = int(url.path.rsplit("/", 1)[-1])
+            if number in self.loudness:
+                details = {"MediaContainer": {"Metadata": [self.item(number)]}}
+                body = json.dumps(details).encode()
+            else:
+                status = "404 Not Found"
         else:
             start = int(headers.get("range", "bytes=0-")[6:-1])
             body = self.file[start:]
@@ -902,6 +961,58 @@ async def test_equalizer_is_logged(probe) -> None:
     assert [(rec["command"], rec["query"]) for rec in logged] == [
         ("setEqualizerBands", query)
     ]
+
+
+async def test_play_pause(probe) -> None:
+    """One command pauses, and the same one goes on."""
+    await probe.send("playPause")  # nothing to play yet
+    assert probe.one.player.mode == "stopped"
+    await probe.cast()
+    await wait_for(lambda: probe.one.player.state == "playing")
+    await probe.send("playPause")
+    assert probe.one.player.mode == "paused"
+    await probe.send("playPause")
+    assert probe.one.player.mode == "playing"
+    assert not any(rec["kind"] == "UNKNOWN_COMMAND" for rec in probe.logged)
+
+
+async def test_levelling(probe) -> None:
+    """Songs from one album side by side share a gain; others get their own."""
+    player, plex = probe.one.player, probe.plex
+    player.server.level = True
+    plex.order, plex.albums = [1, 2, 3, 4], {2: "A", 3: "A"}
+    # As a real server answers: text, and the album's gain twice.
+    loud = {"loudness": "-8", "gain": "-9", "peak": "1", "albumGain": "-9"}
+    loud["albumPeak"] = "1"
+    plex.loudness = {2: loud, 3: {**loud, "loudness": "-12"}, 4: loud}
+    await probe.cast()
+    await wait_for(lambda: player.state == "playing")
+    one, two, three, four = player.tracks
+    for track in player.tracks:
+        await track.path()
+    gain = player.server.gain_of
+    assert (gain(two), gain(three)) == (-5, -5)  # the album is at -9 LUFS
+    assert gain(four) == -6
+    assert gain(one) == 0  # Plex says nothing about it
+    assert [r["title"] for r in probe.logged if r["kind"] == "loudness_failed"] == [
+        one.title
+    ]
+
+    plex.order = [2, 1, 3, 4]  # no longer side by side
+    await probe.send("refreshPlayQueue")
+    await wait_for(lambda: probe.queue_ids() == [502, 501, 503, 504])
+    assert gain(two) == -5  # it is playing: its volume does not jump
+    assert gain(three) == -2
+
+
+async def test_no_levelling(probe) -> None:
+    """Unless asked for, nothing is levelled or looked up."""
+    probe.plex.loudness = {2: {"loudness": -8}}
+    await probe.cast()
+    await wait_for(lambda: probe.one.player.state == "playing")
+    track = probe.one.player.track
+    assert (track.loudness, probe.one.player.server.gain_of(track)) == (None, 0)
+    assert not any("GET /library/metadata" in r for r in probe.plex.requests)
 
 
 async def test_paused_cast(probe) -> None:

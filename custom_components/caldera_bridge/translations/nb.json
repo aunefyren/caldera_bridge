@@ -23,11 +23,13 @@
         "data": {
           "rooms": "Høyttalere som skal vises i Plexamp",
           "quality": "Lydkvalitet",
+          "levelling": "Volumutjevning",
           "stream_port": "Strømmeport"
         },
         "data_description": {
           "rooms": "Høyttalere som kan spille lyd fra en nettadresse. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her.",
           "quality": "CD-kvalitet gjør alt om til 44,1 kHz, 16-bit, og fungerer med de fleste høyttalere. Høy kvalitet gjør alt om til 96 kHz, 24-bit. Ingen av dem har pauser. Original kvalitet beholder samplingsfrekvensen til hver sang, opptil 192 kHz, med en pause på omtrent 2 sekunder når den endrer seg fra én sang til den neste. Alle høyttalerne må støtte samplingsfrekvensene som brukes.",
+          "levelling": "Spiller alle sanger omtrent like høyt, ut fra lydstyrken Plex har målt. Sanger ved siden av hverandre fra samme album beholder forskjellene seg imellom. Sanger som Plex ikke har analysert, spilles uendret. Når dette er på, sendes ikke sangene lenger uendret med original kvalitet.",
           "stream_port": "TCP-porten på Home Assistant der høyttalerne henter lyden. Endre den bare hvis noe annet bruker den."
         }
       },
@@ -81,11 +83,13 @@
         "data": {
           "rooms": "Høyttalere som skal vises i Plexamp",
           "quality": "Lydkvalitet",
+          "levelling": "Volumutjevning",
           "stream_port": "Strømmeport"
         },
         "data_description": {
           "rooms": "Høyttalere som kan spille lyd fra en nettadresse. Plexamp kan trenge en omstart før den kan gruppere en høyttaler du legger til her.",
           "quality": "CD-kvalitet gjør alt om til 44,1 kHz, 16-bit, og fungerer med de fleste høyttalere. Høy kvalitet gjør alt om til 96 kHz, 24-bit. Ingen av dem har pauser. Original kvalitet beholder samplingsfrekvensen til hver sang, opptil 192 kHz, med en pause på omtrent 2 sekunder når den endrer seg fra én sang til den neste. Alle høyttalerne må støtte samplingsfrekvensene som brukes.",
+          "levelling": "Spiller alle sanger omtrent like høyt, ut fra lydstyrken Plex har målt. Sanger ved siden av hverandre fra samme album beholder forskjellene seg imellom. Sanger som Plex ikke har analysert, spilles uendret. Når dette er på, sendes ikke sangene lenger uendret med original kvalitet.",
           "stream_port": "TCP-porten på Home Assistant der høyttalerne henter lyden. Endre den bare hvis noe annet bruker den."
         }
       }

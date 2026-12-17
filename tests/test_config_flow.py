@@ -14,6 +14,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.caldera_bridge.const import (
     CONF_ANCHOR,
     CONF_IDENTITIES,
+    CONF_LEVELLING,
     CONF_MODE,
     CONF_NODE_NAME,
     CONF_NODE_UUID,
@@ -153,6 +154,7 @@ async def test_direct_flow(hass: HomeAssistant) -> None:
     assert result["options"] == {
         CONF_ROOMS: [KITCHEN],
         CONF_QUALITY: QUALITY_CD,
+        CONF_LEVELLING: False,
         CONF_STREAM_PORT: 8099,
     }
     entry = result["result"]
@@ -166,6 +168,7 @@ async def test_direct_flow(hass: HomeAssistant) -> None:
     changed = {
         CONF_ROOMS: [KITCHEN],
         CONF_QUALITY: QUALITY_ORIGINAL,
+        CONF_LEVELLING: True,
         CONF_STREAM_PORT: 8099,
     }
     result = await hass.config_entries.options.async_configure(
@@ -201,5 +204,6 @@ async def test_switching_keeps_identities(
     assert entry.options == {
         CONF_ROOMS: [KITCHEN],
         CONF_QUALITY: QUALITY_CD,
+        CONF_LEVELLING: False,
         CONF_STREAM_PORT: 8099,
     }

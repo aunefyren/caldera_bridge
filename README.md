@@ -29,6 +29,12 @@ quality, lossless stereo songs of up to 24 bits reach the speaker unchanged: 16-
 in 24 bits as they are. Most albums have one sample rate throughout, and play without gaps.
 Rates above 192 kHz, and DSD, are converted down; unusual ones below it become 44.1 kHz.
 
+**Volume levelling** can be turned on in the settings. It plays all songs about equally loud
+(-14 LUFS), using the loudness Plex has measured. Songs next to each other from the same album
+keep their differences, so a quiet song on an album stays quiet. A song is only made louder as
+far as its peaks allow, and one that Plex has not analysed plays unchanged. While it is on,
+original quality no longer sends songs unchanged.
+
 Choose high or original quality only if all your speakers can play those sample rates.
 
 To the speaker it is one long stream, like a web radio station called Plexamp. The artist,
@@ -100,7 +106,7 @@ By hand: copy `custom_components/caldera_bridge` into your Home Assistant
    **anchor speaker** that plays its audio, and the **speakers to offer in Plexamp**.
 3. Restart Plexamp. It only groups players it has seen since it started.
 
-Change the speakers and the quality later under **Configure**, and the way to play under
+Change the speakers, the quality and levelling later under **Configure**, and the way to play under
 **Reconfigure**. Each speaker keeps its
 identity and ports, so Plexamp knows it after a restart.
 
@@ -165,7 +171,7 @@ uses the loopback rule. See FINDINGS.md for how this was tested.
 
 Playing directly:
 
-- Volume levelling and fades are not supported.
+- Fades between songs are not supported.
 
 Playing through a Caldera node:
 

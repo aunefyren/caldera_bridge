@@ -204,6 +204,11 @@ def main() -> None:
         help="IP or CIDR of the phone; leave the real node out (repeatable)",
     )
     ap.add_argument(
+        "--level",
+        action="store_true",
+        help="play every track about equally loud, from the loudness Plex gives",
+    )
+    ap.add_argument(
         "--report",
         action="store_true",
         help="tell the Plex server what is played (now playing, history)",

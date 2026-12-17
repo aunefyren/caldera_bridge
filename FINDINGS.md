@@ -669,3 +669,15 @@ Plexamp 4.75 on the phone, an album cast to a silent room and played for 55 s (s
 - An earlier try at 20:07 says nothing about the equaliser, as no music was cast to the room.
 - Not tested: a real node, or a room that announces `hasEqualizer`. Which number in `filters` is
   which type is still unknown.
+
+### Loudness from the Plex server (2026-12-17, 20:31)
+Seen in traffic: eight tracks from one server, on the audio stream of each.
+
+- `loudness` is the track's own, in LUFS. `peak` and `albumPeak` are linear, with 1.0 as full scale.
+  All of them come as text.
+- **`gain` was the same as `albumGain` for all eight**, so it is no use for one track. In one public
+  example from another server it was the track's own.
+- **`albumGain` aims for -18 LUFS** (inferred): an album's loudness is -18 - `albumGain`. In public
+  examples, `loudness` + `albumGain` is -18.00 for an album with a single track.
+- They seem to come with the play queue (inferred: we had them 1 ms after it). If they do not, we
+  ask for the track's details.

@@ -22,6 +22,7 @@ import time
 from typing import Any
 
 from ..ws import STREAM_ERRORS, read_http_head
+from .levelling import Loudness
 
 Log = Callable[..., None]
 CHUNK = 16384
@@ -77,6 +78,8 @@ class Track:
     artist: str = ""
     fetch_cover: Callable[[], Awaitable[bytes]] | None = None  # a JPEG
     cover_id: str = field(default_factory=lambda: secrets.token_urlsafe(16))
+    loudness: Loudness | None = None  # known once fetched, if levelling is on
+    as_album: bool = False  # level it with its album rather than on its own
     _task: asyncio.Task | None = None
     _cover: asyncio.Task | None = None
 
@@ -183,7 +186,7 @@ class Render:
                     following.prefetch()
                 self.marks.append((self.frames, track, offset_ms))
                 server.log("track_join", title=track.title, at_frame=self.frames)
-                await self._decode(path, offset_ms, encoder, started)
+                await self._decode(track, path, offset_ms, encoder, started)
                 sent_ms = (self.frames - before) * 1000 // fmt.rate
                 missing = track.duration_ms - offset_ms - sent_ms
                 if track.duration_ms and missing > 2000:
@@ -221,18 +224,26 @@ class Render:
         self.frames += len(data) // fmt.frame_bytes
 
     async def _decode(
-        self, path: str, offset_ms: int, encoder: asyncio.StreamWriter, started: float
+        self,
+        track: Track,
+        path: str,
+        offset_ms: int,
+        encoder: asyncio.StreamWriter,
+        started: float,
     ) -> None:
         server, fmt = self.stream.server, self.stream.fmt
         seek = ["-ss", f"{offset_ms / 1000:.3f}"] if offset_ms else []
         samples = await aac_samples(server.ffmpeg, path, offset_ms)
-        trim = [] if samples is None else ["-af", f"atrim=end_sample={samples}"]
+        filters = [] if samples is None else [f"atrim=end_sample={samples}"]
+        if gain := server.gain_of(track):
+            filters.append(f"volume={gain}dB")
+        changes = ["-af", ",".join(filters)] if filters else []
         proc = await asyncio.create_subprocess_exec(
             *(server.ffmpeg, "-nostdin", "-v", "error", *seek, "-i", path),
             *(
                 "-map",
                 "0:a:0",
-                *trim,
+                *changes,
                 "-ac",
                 "2",
                 "-ar",
@@ -377,10 +388,12 @@ class StreamServer:
         ahead: float = 30.0,
         tail: float = math.inf,
         original: bool = False,
+        level: bool = False,
     ) -> None:
         self.ip, self.port, self.log = ip, port, log
         self.fmt, self.ffmpeg = fmt or Format(), ffmpeg
         self.original = original  # keep each track's own rate, not fmt's, in 24 bits
+        self.level = level  # play every track about equally loud
         self.ahead = ahead  # seconds of audio to send ahead of real time
         self.tail = tail  # seconds of silence after the last track; tests end it
         self.streams: dict[str, Stream] = {}
@@ -395,6 +408,14 @@ class StreamServer:
             self._server.close()
         for stream in list(self.streams.values()):
             await self.remove(stream)
+
+    def gain_of(self, track: Track) -> float:
+        """Return the gain in dB to play a track with, 0 to leave it as it is."""
+        if not self.level:
+            return 0.0
+        gain = track.loudness.gain(track.as_album) if track.loudness else None
+        self.log("level", title=track.title, gain=gain, as_album=track.as_album)
+        return gain or 0.0
 
     async def format_of(self, track: Track) -> Format | None:
         """Return the format to send a track in, None if its file tells nothing.

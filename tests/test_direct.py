@@ -20,6 +20,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.caldera_bridge.bridge import Bridge
 from custom_components.caldera_bridge.const import (
     CONF_IDENTITIES,
+    CONF_LEVELLING,
     CONF_MODE,
     CONF_QUALITY,
     CONF_ROOMS,
@@ -211,6 +212,7 @@ async def test_quality(hass: HomeAssistant, direct_entry) -> None:
     assert await hass.config_entries.async_setup(direct_entry.entry_id)
     server = direct_entry.runtime_data.playback.server
     assert (server.fmt, server.original) == (Format(44100, 16), False)
+    assert server.level is False
     for quality, fmt, original in (
         (QUALITY_HIGH, Format(96000, 24), False),
         (QUALITY_ORIGINAL, Format(44100, 16), True),
@@ -220,6 +222,10 @@ async def test_quality(hass: HomeAssistant, direct_entry) -> None:
         await hass.async_block_till_done()
         server = direct_entry.runtime_data.playback.server
         assert (server.fmt, server.original) == (fmt, original)
+    options = {**direct_entry.options, CONF_LEVELLING: True}
+    hass.config_entries.async_update_entry(direct_entry, options=options)
+    await hass.async_block_till_done()
+    assert direct_entry.runtime_data.playback.server.level is True
     assert await hass.config_entries.async_unload(direct_entry.entry_id)
 
 

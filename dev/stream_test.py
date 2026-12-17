@@ -111,6 +111,7 @@ def make_server(args: argparse.Namespace, log: Any) -> StreamServer:
         ffmpeg=args.ffmpeg,
         ahead=args.ahead,
         original=args.original,
+        level=getattr(args, "level", False),
     )
 
 

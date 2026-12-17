@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from functools import cached_property
+from http.client import HTTPException
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 import urllib.request
 
+from .levelling import audio_stream, read_loudness
 from .stream import Log, Track
 
 DOWNLOAD_ATTEMPTS = 5
@@ -173,16 +175,38 @@ class PlexServer:
 
         return await asyncio.to_thread(run)
 
-    def track(self, item: dict[str, Any], folder: str) -> Track:
+    async def _details(self, item: dict[str, Any], level: bool) -> dict[str, Any]:
+        """Return an item with its files, and its loudness if wanted and known."""
+        has_files = bool(item.get("Media"))  # some queue items come without them
+        if has_files and (not level or "loudness" in audio_stream(item)):
+            return item
+        try:
+            return (await self.get(item["key"]))["Metadata"][0]
+        except (OSError, HTTPException, ValueError, LookupError) as err:
+            if not has_files:
+                raise
+            self.log("loudness_failed", title=item.get("title"), error=repr(err))
+            return item  # play it as it is
+
+    def track(self, item: dict[str, Any], folder: str, level: bool = False) -> Track:
+        """Return a queue item as a track, with its loudness if it is to be levelled."""
+
         async def fetch() -> str:
-            full = item
-            if not full.get("Media"):  # some queue items come without their files
-                full = (await self.get(item["key"]))["Metadata"][0]
+            full = await self._details(item, level)
+            if level:
+                audio = audio_stream(full)
+                track.loudness = read_loudness(audio)
+                names = ("loudness", "gain", "peak", "albumGain", "albumPeak")
+                self.log(
+                    "loudness",
+                    title=track.title,
+                    **{name: audio.get(name) for name in names},
+                )
             return await self.download(full["Media"][0]["Part"][0]["key"], folder)
 
         thumbs = (item.get(k) for k in ("thumb", "parentThumb", "grandparentThumb"))
         thumb = next((t for t in thumbs if t and t.startswith("/")), None)
-        return Track(
+        track = Track(
             item.get("title", ""),
             int(item.get("duration") or 0),
             fetch,
@@ -191,6 +215,7 @@ class PlexServer:
             artist=item.get("originalTitle") or item.get("grandparentTitle") or "",
             fetch_cover=(lambda: self.cover(thumb)) if thumb else None,
         )
+        return track
 
 
 def selected_index(queue: dict[str, Any], key: str | None = None) -> int:
